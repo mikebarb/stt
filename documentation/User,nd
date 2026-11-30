@@ -1,0 +1,175 @@
+# L'Abri STT — User & Operations Guide
+
+## 1. Quick Start
+
+Run all commands from the project root (`C:\Users\Barbara\docker\stt`).
+
+### Required Files
+
+- `dist\transcriber.exe` — speech-to-text CLI
+- `dist\sttpack.exe` — pack inspection & maintenance utility
+- `dist\corrections.txt` — domain spelling corrections (e.g. L'Abri terms/names)
+- `models\ggml-small.en-q5_1.bin` — default production model
+
+To download additional GGML models into `models\`:
+
+```powershell
+.\third_party\whisper.cpp\models\download-ggml-model.cmd small.en-q5_1 C:\Users\Barbara\docker\stt\models
+```
+
+---
+
+## 2. Running a Batch of Lectures
+
+Use `scripts\run-batch.ps1`. It runs the full production pipeline (`-all` transcript formats, `-audit 0.2`, `-corrections dist\corrections.txt`, archive pack generation, loop detection, and graceful interrupt handling).
+
+### Standard Batch Run
+
+```powershell
+.\scripts\run-batch.ps1 -Dir "C:\Users\Barbara\labri_audio_files\stt\batch_run"
+```
+
+### Script Parameters
+
+| Parameter | Default | Purpose |
+|---|---|---|
+| `-Model` | `models\ggml-small.en-q5_1.bin` | Path to GGML model file |
+| `-Dir` | `C:\Users\Barbara\labri_audio_files\stt\batch_run` | Folder containing `.mp3` files |
+| `-Force` | Off | Re-transcribe files that already have complete outputs |
+| `-NoContext` | Off | Disable rolling context (for re-running a loop-flagged folder) |
+
+### Before Starting an Overnight Run
+
+1. **Prevent Windows sleep** (elevated PowerShell):
+
+```powershell
+powercfg /change standby-timeout-ac 0
+powercfg /change hibernate-timeout-ac 0
+```
+
+2. **Verify the startup lines** printed immediately after launch:
+   - Correct model (`small.en-q5_1`) and threads (`6`)
+   - Expected `files=` and `skipped=` counts
+   - Expected correction rules loaded from `dist\corrections.txt`
+
+### Stopping & Resuming Safely
+
+- **Press `Ctrl+C` once:** because `-on-interrupt finish` is enabled, the transcriber finishes the lecture currently in progress, writes all outputs cleanly, and stops before starting the next file.
+- **Resume later:** simply run the exact same `.\scripts\run-batch.ps1` command again. Every completed lecture is automatically skipped.
+
+---
+
+## 3. Single-File Usage
+
+### Quick Preview to Console (first 5 minutes, fast model)
+
+```powershell
+.\dist\transcriber.exe -m models\ggml-base.en.bin -end 300 "C:\path\to\lecture.mp3"
+```
+
+### Full Production Run for One Lecture
+
+```powershell
+.\dist\transcriber.exe -m models\ggml-small.en-q5_1.bin -all -audit 0.2 `
+    -corrections dist\corrections.txt "C:\path\to\lecture.mp3"
+```
+
+### Re-Running a Single Loop-Flagged Lecture (`-no-context`)
+
+```powershell
+.\dist\transcriber.exe -m models\ggml-small.en-q5_1.bin -all -audit 0.2 `
+    -corrections dist\corrections.txt -no-context "C:\path\to\lecture.mp3"
+```
+
+---
+
+## 4. Reviewing a Completed Batch
+
+### Check Summary, Errors, and Loop Warnings
+
+```powershell
+$dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
+Get-Content "$dir\transcribe-*.log" | Select-String "batch:|WARNING:|error |aborted |batch complete"
+```
+
+### What to Do if a `WARNING: repetition loop detected` Appears
+
+1. Look at the timestamps printed directly under the warning (e.g. `loop span 8837s - 10238s`).
+2. Open the MP3 in VLC or Audacity and listen for 15 seconds around the start and middle of the span:
+   - **If the main speaker is speaking clearly** (often triggered by a short film clip, song or laughter just before): re-run that single lecture with `-no-context`.
+   - **If the recording is off-mic group chatter, dead air or unintelligible noise:** leave it as-is. The bad span is already recorded in the `.stt.json` pack and will be excluded automatically during summarisation.
+
+---
+
+## 5. Working with Packs (`sttpack.exe`)
+
+Never edit `.stt.json` files by hand — always use `sttpack.exe` so timestamps (`updated_utc`) and checksums stay valid.
+
+### Inspect a Pack
+
+```powershell
+.\dist\sttpack.exe info "C:\path\to\lecture_small.en-q5_1.stt.json"
+```
+
+Displays schema, `created` / `updated` UTC timestamps, `audio_hash`, duration, word count, confidence summary, corrections count and summary status.
+
+### Verify Pack Integrity (single file or whole folder)
+
+```powershell
+$dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
+Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
+    $r = & "dist\sttpack.exe" verify $_.FullName 2>&1
+    if ($r -match "internally consistent") { "OK   $($_.Name)" } else { "FAIL $($_.Name)`n$r" }
+}
+```
+
+### Re-Run Loop/Music Detection & Refresh `updated_utc`
+
+```powershell
+Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
+    & "dist\sttpack.exe" recheck $_.FullName
+}
+```
+
+Outputs `ok` or `LOOP` per file and lists any detected music/repetition spans beneath the line.
+
+### Check for Duplicate Audio Files in a Folder
+
+```powershell
+Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
+    $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
+    [pscustomobject]@{ Hash = $j.source.audio_hash; File = $j.source.file }
+} | Group-Object Hash | Where-Object { $_.Count -gt 1 } | ForEach-Object {
+    "DUPLICATE AUDIO ($($_.Name)):"
+    $_.Group | ForEach-Object { "  $($_.File)" }
+}
+```
+
+---
+
+## 6. Editing Domain Corrections (`dist\corrections.txt`)
+
+- Plain UTF-8 text file, one rule per line (`wrong => right`).
+- Only rules that actually fire are logged to `<lecture>.corrections.log` and recorded inside the pack.
+- Keep rules specific (proper nouns, recurring L'Abri terms) so they don't accidentally alter ordinary English words.
+
+---
+
+## 7. Expected Runtimes (CPU Reference)
+
+With `small.en-q5_1` on 6 threads (~3.1× realtime):
+
+- **60-minute lecture:** ~19 minutes
+- **90-minute lecture:** ~29 minutes
+- **16-lecture overnight batch (~22 hours of audio):** ~7 hours
+
+---
+
+## 8. Troubleshooting
+
+| Symptom | Cause & Action |
+|---|---|
+| `transcriber.exe` blocked / "Access is denied" | Antivirus heuristic on a new `.exe`. Always build with `-ldflags "-s -w"` and add an exclusion for `C:\Users\Barbara\docker\stt\dist\`. |
+| VS Code underlines `C.xxx` in Go files even though `go build` succeeds | Stale `gopls` CGo cache. Run **Ctrl+Shift+P → Developer: Reload Window**. |
+| `batch_run` finishes immediately with `files=0 skipped=N` | All MP3s in that folder already have complete outputs. Pass `-Dir` for a new folder or `-Force` to overwrite. |
+| Non-ASCII MP3 filenames (`â`, accents, quotes) | Supported natively — do **not** rename archive MP3s (R2 keys depend on exact filenames). |
