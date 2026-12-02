@@ -15,6 +15,17 @@
 
 sensorous => censorious
 termith => termeth
+5th Jubilee => Fisk Jubilee
+Rose Saladin => Rrose Sélavy
+Dorothea Sole => Dorothee Sölle
+Dorothy Solé => Dorothee Sölle
+Dorothy Sares => Dorothee Sölle
+the princess and Kirti => The Princess and Curdie
+Angelica Houston => Anjelica Huston
+The Oak and the Carve => The Oak and the Calf
+Arendelle in Scotland => Arundel in England
+Janelle Williams Parris => Jenell Williams Paris
+Williams Parris => Williams Paris
 
 # "at L'Abri" rendered as "at lab" by all models tested.
 # Hazard: "at lab meeting" would be wrongly rewritten. Acceptable for this

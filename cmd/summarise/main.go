@@ -4,186 +4,191 @@
 package main
 
 import (
-    "context"
-    "flag"
-    "fmt"
-    "log"
-    "os"
-    "path/filepath"
-    "sort"
-    "strings"
-    "time"
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
 
-    "github.com/mikebarb/stt/internal/pack"
-    "github.com/mikebarb/stt/internal/summary"
+	"github.com/mikebarb/stt/internal/pack"
+	"github.com/mikebarb/stt/internal/summary"
 )
 
 func main() {
-    if err := run(); err != nil {
-        log.Fatalf("summarise: %v", err)
-    }
+	if err := run(); err != nil {
+		log.Fatalf("summarise: %v", err)
+	}
 }
 
 func run() error {
-    var (
-        dir          = flag.String("dir", "", "directory of .stt.json packs to summarise")
-        single       = flag.String("pack", "", "summarise a single .stt.json pack")
-        model        = flag.String("model", "qwen2.5-3b-instruct", "model name sent to the server and stored in the pack")
-        endpoint     = flag.String("endpoint", summary.DefaultEndpoint, "llama-server base URL")
-        allowRemote  = flag.Bool("allow-remote", false, "permit a non-loopback endpoint")
-        force        = flag.Bool("force", false, "regenerate abstracts that are present and fresh")
-        reviewOut    = flag.String("review-out", "", "append each abstract to this markdown file for review")
-        chunkWords   = flag.Int("chunk-words", summary.DefaultChunkWords, "words per map chunk")
-        overlapWords = flag.Int("overlap-words", summary.DefaultOverlapWords, "words repeated between chunks")
-        temperature  = flag.Float64("temperature", summary.DefaultTemperature, "sampling temperature")
-        seed         = flag.Int("seed", summary.DefaultSeed, "sampling seed")
-        maxTokens    = flag.Int("max-tokens", summary.DefaultMaxTokens, "max tokens for the final abstract")
-        timeout      = flag.Duration("timeout", 20*time.Minute, "per-request timeout")
-        quiet        = flag.Bool("q", false, "suppress progress output")
-    )
-    flag.Parse()
+	var (
+		dir          = flag.String("dir", "", "directory of .stt.json packs to summarise")
+		single       = flag.String("pack", "", "summarise a single .stt.json pack")
+		model        = flag.String("model", "qwen2.5-3b-instruct", "model name sent to the server and stored in the pack")
+		endpoint     = flag.String("endpoint", summary.DefaultEndpoint, "llama-server base URL")
+		allowRemote  = flag.Bool("allow-remote", false, "permit a non-loopback endpoint")
+		force        = flag.Bool("force", false, "regenerate abstracts that are present and fresh")
+		reviewOut    = flag.String("review-out", "", "append each abstract to this markdown file for review")
+		chunkWords   = flag.Int("chunk-words", summary.DefaultChunkWords, "words per map chunk")
+		overlapWords = flag.Int("overlap-words", summary.DefaultOverlapWords, "words repeated between chunks")
+		temperature  = flag.Float64("temperature", summary.DefaultTemperature, "sampling temperature")
+		seed         = flag.Int("seed", summary.DefaultSeed, "sampling seed")
+		maxTokens    = flag.Int("max-tokens", summary.DefaultMaxTokens, "max tokens for the final abstract")
+		timeout      = flag.Duration("timeout", 20*time.Minute, "per-request timeout")
+		quiet        = flag.Bool("q", false, "suppress progress output")
+		upgrade      = flag.Bool("upgrade", false, "regenerate abstracts whose prompt_version differs from the current one")
+	)
+	flag.Parse()
 
-    if (*dir == "") == (*single == "") {
-        return fmt.Errorf("pass exactly one of -dir or -pack")
-    }
-    if err := summary.ValidateEndpoint(*endpoint, *allowRemote); err != nil {
-        return err
-    }
+	if (*dir == "") == (*single == "") {
+		return fmt.Errorf("pass exactly one of -dir or -pack")
+	}
+	if err := summary.ValidateEndpoint(*endpoint, *allowRemote); err != nil {
+		return err
+	}
 
-    paths, err := collect(*dir, *single)
-    if err != nil {
-        return err
-    }
-    if len(paths) == 0 {
-        return fmt.Errorf("no .stt.json packs found")
-    }
+	paths, err := collect(*dir, *single)
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("no .stt.json packs found")
+	}
 
-    client := summary.NewClient(*endpoint, *model, *temperature, *seed, *timeout)
-    ctx := context.Background()
+	client := summary.NewClient(*endpoint, *model, *temperature, *seed, *timeout)
+	ctx := context.Background()
 
-    healthCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-    defer cancel()
-    if err := client.Health(healthCtx); err != nil {
-        return err
-    }
+	healthCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := client.Health(healthCtx); err != nil {
+		return err
+	}
 
-    cfg := summary.Config{
-        Model:        *model,
-        ChunkWords:   *chunkWords,
-        OverlapWords: *overlapWords,
-        MaxTokens:    *maxTokens,
-    }
+	cfg := summary.Config{
+		Model:        *model,
+		ChunkWords:   *chunkWords,
+		OverlapWords: *overlapWords,
+		MaxTokens:    *maxTokens,
+	}
 
-    if !*quiet {
-        log.Printf("summarise: model=%s endpoint=%s packs=%d chunk=%d overlap=%d",
-            *model, *endpoint, len(paths), *chunkWords, *overlapWords)
-    }
+	if !*quiet {
+		log.Printf("summarise: model=%s endpoint=%s packs=%d chunk=%d overlap=%d",
+			*model, *endpoint, len(paths), *chunkWords, *overlapWords)
+	}
 
-    var done, skipped, failed int
-    started := time.Now()
+	var done, skipped, failed int
+	started := time.Now()
 
-    for _, path := range paths {
-        base := filepath.Base(path)
+	for _, path := range paths {
+		base := filepath.Base(path)
 
-        p, err := pack.Load(path)
-        if err != nil {
-            log.Printf("error %s: %v", base, err)
-            failed++
-            continue
-        }
+		p, err := pack.Load(path)
+		if err != nil {
+			log.Printf("error %s: %v", base, err)
+			failed++
+			continue
+		}
 
-        if !*force && p.Summary != nil && p.Summary.Abstract != "" && !p.IsSummaryStale() {
-            skipped++
-            continue
-        }
+		currentVer := fmt.Sprintf("%s@%d", summary.PromptVersion, *chunkWords)
 
-        if !*quiet {
-            log.Printf("start %s", base)
-        }
+		if !*force && p.Summary != nil && p.Summary.Abstract != "" && !p.IsSummaryStale() {
+			if !*upgrade || p.Summary.PromptVersion == currentVer {
+				skipped++
+				continue
+			}
+		}
 
-        out, err := summary.Summarise(ctx, client, path, cfg)
-        if err != nil {
-            log.Printf("error %s: %v", base, err)
-            failed++
-            continue
-        }
+		if !*quiet {
+			log.Printf("start %s", base)
+		}
 
-        p.SetSummary(pack.SummaryInfo{
-            Abstract:      out.Abstract,
-            Model:         out.Model,
-            PromptVersion: out.PromptVersion,
-        })
-        if err := pack.WriteAtomic(path, p); err != nil {
-            log.Printf("error %s: %v", base, err)
-            failed++
-            continue
-        }
+		out, err := summary.Summarise(ctx, client, path, cfg)
+		if err != nil {
+			log.Printf("error %s: %v", base, err)
+			failed++
+			continue
+		}
 
-        if *reviewOut != "" {
-            if err := appendReview(*reviewOut, p, out); err != nil {
-                log.Printf("warning %s: review sheet: %v", base, err)
-            }
-        }
+		p.SetSummary(pack.SummaryInfo{
+			Abstract:      out.Abstract,
+			Model:         out.Model,
+			PromptVersion: out.PromptVersion,
+		})
+		if err := pack.WriteAtomic(path, p); err != nil {
+			log.Printf("error %s: %v", base, err)
+			failed++
+			continue
+		}
 
-        done++
-        if !*quiet {
-            note := ""
-            if out.Report.ExcludedSpans > 0 {
-                note = fmt.Sprintf(", %d span(s) excised (%s)",
-                    out.Report.ExcludedSpans, dur(out.Report.ExcludedSeconds))
-            }
-            if out.Report.Truncated {
-                note += ", WARNING: output may be short or truncated"
-            }
-            log.Printf("done %s: %d call(s), %d words%s, abstract %d words, %s",
-                base, out.Report.Calls, out.Report.CleanedWords, note,
-                len(strings.Fields(out.Abstract)), out.Report.Elapsed.Round(time.Second))
-        }
-    }
+		if *reviewOut != "" {
+			if err := appendReview(*reviewOut, p, out); err != nil {
+				log.Printf("warning %s: review sheet: %v", base, err)
+			}
+		}
 
-    log.Printf("summarise complete: %d done, %d skipped, %d failed, total %s",
-        done, skipped, failed, time.Since(started).Round(time.Second))
+		done++
+		if !*quiet {
+			note := ""
+			if out.Report.ExcludedSpans > 0 {
+				note = fmt.Sprintf(", %d span(s) excised (%s)",
+					out.Report.ExcludedSpans, dur(out.Report.ExcludedSeconds))
+			}
+			if out.Report.Truncated {
+				note += ", WARNING: output may be short or truncated"
+			}
+			log.Printf("done %s: %d call(s), %d words%s, abstract %d words, %s",
+				base, out.Report.Calls, out.Report.CleanedWords, note,
+				len(strings.Fields(out.Abstract)), out.Report.Elapsed.Round(time.Second))
+		}
+	}
 
-    if failed > 0 {
-        return fmt.Errorf("%d pack(s) failed", failed)
-    }
-    return nil
+	log.Printf("summarise complete: %d done, %d skipped, %d failed, total %s",
+		done, skipped, failed, time.Since(started).Round(time.Second))
+
+	if failed > 0 {
+		return fmt.Errorf("%d pack(s) failed", failed)
+	}
+	return nil
 }
 
 func collect(dir, single string) ([]string, error) {
-    if single != "" {
-        return []string{single}, nil
-    }
-    entries, err := os.ReadDir(dir)
-    if err != nil {
-        return nil, err
-    }
-    var out []string
-    for _, e := range entries {
-        if e.IsDir() || !strings.HasSuffix(e.Name(), ".stt.json") {
-            continue
-        }
-        out = append(out, filepath.Join(dir, e.Name()))
-    }
-    sort.Strings(out)
-    return out, nil
+	if single != "" {
+		return []string{single}, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".stt.json") {
+			continue
+		}
+		out = append(out, filepath.Join(dir, e.Name()))
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func appendReview(path string, p *pack.Pack, out summary.Output) error {
-    f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-    if err != nil {
-        return err
-    }
-    defer f.Close()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 
-    _, err = fmt.Fprintf(f, "## %s\n\n*%s / %s — %d words, %d chunk(s), %d call(s)*\n\n%s\n\n---\n\n",
-        p.Source.File, out.Model, out.PromptVersion,
-        len(strings.Fields(out.Abstract)), out.Report.Chunks, out.Report.Calls,
-        out.Abstract)
-    return err
+	_, err = fmt.Fprintf(f, "## %s\n\n*%s / %s — %d words, %d chunk(s), %d call(s)*\n\n%s\n\n---\n\n",
+		p.Source.File, out.Model, out.PromptVersion,
+		len(strings.Fields(out.Abstract)), out.Report.Chunks, out.Report.Calls,
+		out.Abstract)
+	return err
 }
 
 func dur(seconds float64) string {
-    t := int(seconds)
-    return fmt.Sprintf("%dm%02ds", t/60, t%60)
+	t := int(seconds)
+	return fmt.Sprintf("%dm%02ds", t/60, t%60)
 }

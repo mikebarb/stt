@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -29,12 +30,14 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `usage: sttpack <command> <pack.json> [flags]
 
 commands:
-  info         show a summary of the pack
-  extract      render a standard output format from the pack
-  audit        render a low-confidence report from the pack
-  summary      show the attached summary, if any
-  set-summary  attach or replace the pack's summary block
-  verify       check that every format regenerates identically
+  info         			show a summary of the pack
+  extract      			render a standard output format from the pack
+  audit        			render a low-confidence report from the pack
+  summary      			show the attached summary, if any
+  set-summary  			attach or replace the pack's summary block
+  verify       			check that every format regenerates identically
+  apply-corrections  	apply a corrections.txt rule file to an existing pack
+  fix-transcript     	interactively find and replace text in a pack's transcript
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json
@@ -43,6 +46,12 @@ flags:
   --abstract FILE     file containing the abstract text
   --model NAME        summarisation model that produced the abstract
   --prompt-version V  prompt version that produced the abstract
+  --rules FILE        corrections file for apply-corrections (default: dist\corrections.txt)
+  --find TEXT         text to find for fix-transcript
+  --replace TEXT      replacement text for fix-transcript
+  --yes               apply all matches without prompting (fix-transcript)
+  --case-sensitive    exact case match (fix-transcript)
+  --substring 		  match inside words (default: whole-word match)
 `)
 }
 
@@ -92,6 +101,12 @@ func run(args []string) error {
 		return cmdVerify(packPath)
 	case "recheck":
 		return cmdRecheck(packPath, flags)
+	case "fix-abstract":
+		return cmdFixAbstract(packPath, flags)
+	case "apply-corrections":
+		return cmdApplyCorrections(packPath, flags)
+	case "fix-transcript":
+		return cmdFixTranscript(packPath, flags)
 	default:
 		usage()
 		return fmt.Errorf("unknown command %q", cmd)
@@ -405,6 +420,190 @@ func formatClock(seconds float64) string {
 	m := (total % 3600) / 60
 	s := total % 60
 	return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+}
+
+// cmdFixAbstract opens a pack's abstract in Notepad, saves any edits
+// atomically, marks reviewed=true, and advances updated_utc via
+// pack.WriteAtomic.
+//
+// The editor defaults to notepad.exe because it is present on every Windows
+// machine. Use --editor for anything else, including a quoted path or a
+// command with flags:  --editor "code --wait"
+func cmdFixAbstract(path string, flags map[string]string) error {
+	p, err := pack.Load(path)
+	if err != nil {
+		return err
+	}
+	if p.IsSummaryStale() {
+		fmt.Fprintf(os.Stderr, "warning: this summary was written against an earlier transcript\n")
+	}
+
+	var cur pack.SummaryInfo
+	if p.Summary != nil {
+		cur = *p.Summary
+	} else {
+		cur.Model = "manual"
+		cur.PromptVersion = "manual"
+	}
+
+	oldText := strings.TrimSpace(cur.Abstract)
+	oldWords := len(strings.Fields(oldText))
+
+	tmp, err := os.CreateTemp("", "sttpack-abstract-*.txt")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	header := fmt.Sprintf(
+		"# Lecture: %s\n"+
+			"# Model: %s  Prompt: %s  Words: %d  Reviewed: %v\r\n"+
+			"# Edit the abstract below, save, and close the editor.\r\n"+
+			"# Lines starting with '#' are ignored. Blank lines and hard wraps are joined into one paragraph.\r\n"+
+			"# To cancel without changing the pack, close without editing, or delete all the text.\r\n\r\n%s\r\n",
+		p.Source.File, cur.Model, cur.PromptVersion, oldWords, cur.Reviewed, wrapParagraph(oldText, 78),
+	)
+	if _, err := tmp.WriteString(header); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	editor := strings.TrimSpace(flags["editor"])
+	if editor == "" {
+		editor = "notepad.exe"
+	}
+
+	name, args := splitEditorCmd(editor)
+	c := exec.Command(name, append(args, tmpPath)...)
+	c.Stdin = os.Stdin
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("editor %q failed: %w", editor, err)
+	}
+
+	raw, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return err
+	}
+	edited := parseEditedAbstract(string(raw))
+	if edited == "" {
+		fmt.Println("cancelled (empty abstract); pack unchanged")
+		return nil
+	}
+	if edited == oldText {
+		fmt.Println("no changes; pack unchanged")
+		return nil
+	}
+
+	cur.Abstract = edited
+	cur.Reviewed = true
+	cur.SourceTextSHA256 = p.Transcript.TextSHA256
+	p.SetSummary(cur)
+
+	if err := pack.WriteAtomic(path, p); err != nil {
+		return err
+	}
+
+	fmt.Printf("abstract updated (%d -> %d words, reviewed=true, updated_utc=%s)\n",
+		oldWords, len(strings.Fields(edited)), p.UpdatedUTC)
+	return nil
+}
+
+// splitEditorCmd turns an editor specification into a program and its leading
+// arguments. It understands a leading quoted path, an unquoted path that
+// exists on disk (so "C:\Program Files\..." works), and a bare name followed
+// by flags ("code --wait").
+func splitEditorCmd(s string) (string, []string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "notepad.exe", nil
+	}
+
+	var name string
+	var args []string
+
+	switch {
+	case strings.HasPrefix(s, `"`):
+		if end := strings.Index(s[1:], `"`); end >= 0 {
+			name = s[1 : end+1]
+			args = strings.Fields(s[end+2:])
+		} else {
+			name = strings.Trim(s, `"`)
+		}
+	case fileExists(s):
+		name = s
+	default:
+		parts := strings.Fields(s)
+		name, args = parts[0], parts[1:]
+	}
+
+	// Supply blocking flags automatically for GUI editors that otherwise fork
+	// immediately and return before you finish editing.
+	base := strings.ToLower(filepath.Base(name))
+	switch base {
+	case "gvim", "gvim.exe":
+		if !hasArg(args, "-f", "--nofork") {
+			args = append(args, "-f")
+		}
+	case "code", "code.cmd", "code.exe":
+		if !hasArg(args, "-w", "--wait") {
+			args = append(args, "--wait")
+		}
+	}
+	return name, args
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+func hasArg(args []string, want ...string) bool {
+	for _, a := range args {
+		for _, w := range want {
+			if a == w {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseEditedAbstract(s string) string {
+	s = strings.TrimPrefix(s, "\uFEFF") // strip a UTF-8 BOM if the editor adds one
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		lines = append(lines, t)
+	}
+	return strings.Join(lines, " ")
+}
+
+func wrapParagraph(s string, width int) string {
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return ""
+	}
+	var lines []string
+	line := words[0]
+	for _, w := range words[1:] {
+		if len(line)+1+len(w) > width {
+			lines = append(lines, line)
+			line = w
+		} else {
+			line += " " + w
+		}
+	}
+	lines = append(lines, line)
+	return strings.Join(lines, "\r\n")
 }
 
 // unused keeps the json import honest if the file is trimmed later.

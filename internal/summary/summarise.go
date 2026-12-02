@@ -39,6 +39,11 @@ type Output struct {
 	Report        Report
 }
 
+// minAbstractWords is the floor below which an abstract is regenerated once.
+// Small models cannot count words reliably, so length is enforced here rather
+// than asked for in the prompt.
+const minAbstractWords = 100
+
 // Summarise builds an abstract for the pack at path.
 func Summarise(ctx context.Context, c *Client, path string, cfg Config) (Output, error) {
 	started := time.Now()
@@ -55,7 +60,6 @@ func Summarise(ctx context.Context, c *Client, path string, cfg Config) (Output,
 	}
 	if cfg.PromptVersion == "" {
 		cfg.PromptVersion = fmt.Sprintf("%s@%d", PromptVersion, cfg.ChunkWords)
-		cfg.PromptVersion = PromptVersion
 	}
 	if cfg.Model == "" {
 		cfg.Model = c.Model
@@ -77,7 +81,11 @@ func Summarise(ctx context.Context, c *Client, path string, cfg Config) (Output,
 	chunks := Split(cleaned.Sections, cfg.ChunkWords, cfg.OverlapWords)
 	out.Report.Chunks = len(chunks)
 
-	var abstract string
+	var (
+		abstract     string
+		extendSource string
+	)
+
 	if len(chunks) == 1 {
 		out.Report.Direct = true
 		out.Report.Calls++
@@ -87,6 +95,7 @@ func Summarise(ctx context.Context, c *Client, path string, cfg Config) (Output,
 		}
 		out.Report.add(res)
 		abstract = res.Text
+		extendSource = chunks[0].Text
 	} else {
 		notes := make([]string, 0, len(chunks))
 		for _, ch := range chunks {
@@ -105,12 +114,29 @@ func Summarise(ctx context.Context, c *Client, path string, cfg Config) (Output,
 		}
 		out.Report.add(res)
 		abstract = res.Text
+		extendSource = "Section notes:\n" + strings.Join(notes, "\n\n")
 	}
 
-	if strings.TrimSpace(abstract) == "" {
+	abstract = strings.TrimSpace(abstract)
+	if abstract == "" {
 		return out, fmt.Errorf("model returned an empty abstract")
 	}
-	if len(strings.Fields(abstract)) < 60 {
+
+	// One retry if the model stopped short. A second attempt with the notes in
+	// hand reliably lands in range; a third would only cost time.
+	if n := len(strings.Fields(abstract)); n < minAbstractWords {
+		out.Report.Calls++
+		res, err := c.Chat(ctx, extendSystem(), extendUser(title, speaker, abstract, extendSource, n), cfg.MaxTokens)
+		if err == nil {
+			out.Report.add(res)
+			if m := len(strings.Fields(res.Text)); m > n {
+				abstract = strings.TrimSpace(res.Text)
+			}
+		}
+		// On error keep the short abstract: a usable paragraph beats a failed lecture.
+	}
+
+	if len(strings.Fields(abstract)) < minAbstractWords {
 		out.Report.Truncated = true
 	}
 

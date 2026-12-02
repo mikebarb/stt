@@ -4,7 +4,7 @@ import "fmt"
 
 // PromptVersion is stamped into every summary so abstracts written under a
 // different instruction set can be found and regenerated.
-const PromptVersion = "abstract-v4"
+const PromptVersion = "abstract-v9"
 
 // Defaults chosen against the i5-8400's 16 GB: 8k server context, ~3.5k-word
 // chunks, 150-word overlap.
@@ -18,11 +18,16 @@ const (
 
 // sharedRules apply to every call. Each exists because of something observed
 // in the corpus or in a model reply.
+// sharedRules apply to every call (map, reduce, and direct). Each exists
+// because of a real failure observed in the corpus.
 const sharedRules = `Rules that always apply:
 - Use only information present in the source text provided. Do not add outside biographical, historical, or theological detail.
 - Never invent a scripture reference, quotation, name, date, or historical detail that the source does not contain. If the source gives no passage, describe the theme without citing one. A vague sentence is better than a fabricated citation.
+- Copy every personal name, place, and title exactly as the source text writes it, even if the spelling looks odd. Do not correct, complete, or reconstruct a name or title from memory, and do not invent a book, film, or work title not named in the source.
+- Distinguish the speaker's own position from views the speaker describes in order to critique or answer them. Attribute opposing or rival views to their holders ("critiques the view that..."), never to the speaker.
 - Because this is an automated speech transcript, do not quote Scripture verses verbatim. Refer to biblical passages or themes in summary form only.
-- Text marked "[... omitted ...]" was removed before you saw it (music or unintelligible audio). Do not speculate about what it contained.`
+- Text marked "[... omitted ...]" was removed before you saw it (music or unintelligible audio). Do not speculate about what it contained.
+- Many lectures review, introduce, or respond to a book, film, or another person's work. In those, several voices may appear: the work's author, people the author quotes, and the speaker reviewing them. Name each voice explicitly and attribute every claim to the right one ("Paris argues...; Harris adds...; Keyes judges that..."). Never merge two voices into one subject, and never state the work's thesis as the speaker's own conclusion.`
 
 // abstractRules govern the final catalogue paragraph.
 // abstractRules — replace the "Do not open with..." bullet with this
@@ -36,9 +41,9 @@ const abstractRules = `What to say:
 - Synthesise across the whole lecture rather than listing its sections. Do not build one sentence that names one point per section.
 - Avoid empty phrases such as "offering insights into", "exploring themes of", or "drawing parallels with". Say what was actually argued.
 
-Style: clear, restrained third-person prose. No headings, no bullet points, no preamble. Output the paragraph and nothing else.
+Style: clear, restrained third-person prose. No headings, no bullet points, no preamble.
 
-Length: at least 100 words, no more than 150. Count before you finish. If you are under 100, add specifics from the source, not generalities.`
+Length: at least 100 words, no more than 150.`
 
 func mapSystem() string {
 	return `You help prepare catalogue records for a library of recorded lectures.
@@ -58,8 +63,6 @@ func reduceSystem() string {
 	return `You write catalogue abstracts for a library of recorded lectures.
 You will receive the title, the speaker, and factual notes drawn from across one lecture.
 
-Write ONE paragraph describing the lecture for a catalogue reader, using only what the notes state.
-
 ` + abstractRules + `
 
 ` + sharedRules
@@ -77,8 +80,6 @@ func directSystem() string {
 	return `You write catalogue abstracts for a library of recorded lectures.
 You will receive the title, the speaker, and the full text of one short lecture.
 
-Write ONE paragraph describing the lecture for a catalogue reader, using only what the transcript states.
-
 ` + abstractRules + `
 
 ` + sharedRules
@@ -86,4 +87,22 @@ Write ONE paragraph describing the lecture for a catalogue reader, using only wh
 
 func directUser(title, speaker, text string) string {
 	return fmt.Sprintf("Title: %s\nSpeaker: %s\n\nTranscript:\n%s", title, speaker, text)
+}
+
+func extendSystem() string {
+	return `You are revising a catalogue abstract that came out too short.
+
+You will receive the current abstract and the source material it was drawn from. Rewrite it so the paragraph runs to between 120 and 150 words.
+
+- Keep the existing opening sentence if it already names the subject.
+- Add only information present in the source material.
+- Do not pad with generalities and do not restate the opening idea at the end.
+- Output the revised paragraph only, with no preamble.`
+}
+
+func extendUser(title, speaker, current, source string, words int) string {
+	return fmt.Sprintf(
+		"Title: %s\nSpeaker: %s\n\nCurrent abstract (%d words):\n%s\n\nSource material:\n%s",
+		title, speaker, words, current, source,
+	)
 }
