@@ -207,6 +207,11 @@ The sheet gives the title, model, prompt version, word count, chunk count and ca
 
 ---
 
+Marking an abstract reviewed. sttpack mark-reviewed <pack> records your sign-off without changing the text. Use it when an abstract is already correct — after a transcript correction has regenerated it, or after you have verified one you did not edit. It re-syncs source_text_sha256 to the current transcript, so the pack reads as fresh and summarise.exe will skip it thereafter. fix-abstract sets the same flag, but only when you actually change the text.
+
+Read before you mark. mark-reviewed is an assertion of human verification, and the guard will honour it on every subsequent run. Marking a pack reviewed without reading its abstract protects a defect from being found rather than protecting it from being overwritten. Read out\unreviewed.txt first, then mark.
+---
+
 ## 7. Correcting Transcripts
 
 **Tier 1 — global rules.** Edit `dist\corrections.txt`:

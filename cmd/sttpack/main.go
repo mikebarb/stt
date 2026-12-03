@@ -39,6 +39,7 @@ commands:
   apply-corrections  	apply a corrections.txt rule file to an existing pack
   fix-transcript     	interactively find and replace text in a pack's transcript
   ungrounded         	list abstracts containing names absent from their transcript
+  mark-reviewed      	sign off an abstract that needs no edit; re-syncs the transcript hash
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json
@@ -111,6 +112,8 @@ func run(args []string) error {
 		return cmdFixTranscript(packPath, flags)
 	case "ungrounded":
 		return cmdUngrounded(packPath, flags)
+	case "mark-reviewed":
+		return cmdMarkReviewed(packPath)
 	default:
 		usage()
 		return fmt.Errorf("unknown command %q", cmd)

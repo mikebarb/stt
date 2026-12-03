@@ -27,6 +27,30 @@ Arendelle in Scotland => Arundel in England
 Janelle Williams Parris => Jenell Williams Paris
 Williams Parris => Williams Paris
 tridum => triduum
+Deadliss => Dedalus
+Paul Clay => Paul Klee
+Rookmacher => Rookmaaker
+Rupmacher => Rookmaaker
+Cambusier => Corbusier
+Madame van der Reij => Mies van der Rohe
+damas elves the vignon => Demoiselles d'Avignon
+Suzanne work => Cézanne's work
+form Suzanne => form Cézanne
+Suzanne => Cézanne
+Cezanne => Cézanne
+the fove => the Fauves
+Sura and Cezanne => Surat and Cézanne
+Suzanne work => Cézanne's work
+form Suzanne => form Cézanne
+Suzanne => Cézanne
+Gogau => Gauguin
+the fove => the Fauves
+Cezanne => Cézanne
+Herbert Reed => Herbert Read
+Carl Jasper's => Karl Jaspers's
+Carl Jasper => Karl Jaspers
+Karl Jasper's => Karl Jaspers's
+Karl Jasper => Karl Jaspers
 
 # "at L'Abri" rendered as "at lab" by all models tested.
 # Hazard: "at lab meeting" would be wrongly rewritten. Acceptable for this

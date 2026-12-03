@@ -31,6 +31,11 @@ func cmdApplyCorrections(path string, flags map[string]string) error {
 		return err
 	}
 
+	if p.IsReviewed() {
+		fmt.Println("note: this abstract is marked reviewed - " +
+			"summarise.exe will leave it alone, so edit it yourself with fix-abstract")
+	}
+
 	n, applied := corr.ApplyToPackSegments(p.Transcript.Segments)
 	if n == 0 {
 		fmt.Printf("ok (0 hits)  %s\n", filepath.Base(path))
@@ -100,6 +105,11 @@ func cmdFixTranscript(path string, flags map[string]string) error {
 	p, err := pack.Load(path)
 	if err != nil {
 		return err
+	}
+
+	if p.IsReviewed() {
+		fmt.Println("note: this abstract is marked reviewed - " +
+			"summarise.exe will leave it alone, so edit it yourself with fix-abstract")
 	}
 
 	type candidate struct {
@@ -213,4 +223,38 @@ func fmtMMSS(seconds float64) string {
 		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
 	}
 	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+// cmdMarkReviewed signs off an abstract that is already correct, re-syncing the
+// recorded transcript hash so the pack reads as fresh.
+//
+// This exists because fix-abstract only writes when the text changes: an
+// abstract that needs no edit could not otherwise be marked reviewed, which
+// left it permanently stale and permanently unprotected from regeneration.
+func cmdMarkReviewed(path string) error {
+	p, err := pack.Load(path)
+	if err != nil {
+		return err
+	}
+	if p.Summary == nil || p.Summary.Abstract == "" {
+		return fmt.Errorf("%s: no abstract to mark reviewed", filepath.Base(path))
+	}
+
+	if p.Summary.Reviewed && p.Summary.SourceTextSHA256 == p.Transcript.TextSHA256 {
+		fmt.Printf("already reviewed and fresh: %s\n", filepath.Base(path))
+		return nil
+	}
+
+	p.Summary.Reviewed = true
+	p.Summary.SourceTextSHA256 = p.Transcript.TextSHA256
+
+	if err := pack.WriteAtomic(path, p); err != nil {
+		return err
+	}
+
+	fmt.Printf("reviewed: %s  words=%d  updated_utc=%s\n",
+		filepath.Base(path),
+		len(strings.Fields(p.Summary.Abstract)),
+		p.UpdatedUTC)
+	return nil
 }

@@ -26,21 +26,22 @@ func main() {
 
 func run() error {
 	var (
-		dir          = flag.String("dir", "", "directory of .stt.json packs to summarise")
-		single       = flag.String("pack", "", "summarise a single .stt.json pack")
-		model        = flag.String("model", "qwen2.5-3b-instruct", "model name sent to the server and stored in the pack")
-		endpoint     = flag.String("endpoint", summary.DefaultEndpoint, "llama-server base URL")
-		allowRemote  = flag.Bool("allow-remote", false, "permit a non-loopback endpoint")
-		force        = flag.Bool("force", false, "regenerate abstracts that are present and fresh")
-		reviewOut    = flag.String("review-out", "", "append each abstract to this markdown file for review")
-		chunkWords   = flag.Int("chunk-words", summary.DefaultChunkWords, "words per map chunk")
-		overlapWords = flag.Int("overlap-words", summary.DefaultOverlapWords, "words repeated between chunks")
-		temperature  = flag.Float64("temperature", summary.DefaultTemperature, "sampling temperature")
-		seed         = flag.Int("seed", summary.DefaultSeed, "sampling seed")
-		maxTokens    = flag.Int("max-tokens", summary.DefaultMaxTokens, "max tokens for the final abstract")
-		timeout      = flag.Duration("timeout", 20*time.Minute, "per-request timeout")
-		quiet        = flag.Bool("q", false, "suppress progress output")
-		upgrade      = flag.Bool("upgrade", false, "regenerate abstracts whose prompt_version differs from the current one")
+		dir                = flag.String("dir", "", "directory of .stt.json packs to summarise")
+		single             = flag.String("pack", "", "summarise a single .stt.json pack")
+		model              = flag.String("model", "qwen2.5-3b-instruct", "model name sent to the server and stored in the pack")
+		endpoint           = flag.String("endpoint", summary.DefaultEndpoint, "llama-server base URL")
+		allowRemote        = flag.Bool("allow-remote", false, "permit a non-loopback endpoint")
+		force              = flag.Bool("force", false, "regenerate abstracts that are present and fresh")
+		reviewOut          = flag.String("review-out", "", "append each abstract to this markdown file for review")
+		chunkWords         = flag.Int("chunk-words", summary.DefaultChunkWords, "words per map chunk")
+		overlapWords       = flag.Int("overlap-words", summary.DefaultOverlapWords, "words repeated between chunks")
+		temperature        = flag.Float64("temperature", summary.DefaultTemperature, "sampling temperature")
+		seed               = flag.Int("seed", summary.DefaultSeed, "sampling seed")
+		maxTokens          = flag.Int("max-tokens", summary.DefaultMaxTokens, "max tokens for the final abstract")
+		timeout            = flag.Duration("timeout", 20*time.Minute, "per-request timeout")
+		quiet              = flag.Bool("q", false, "suppress progress output")
+		upgrade            = flag.Bool("upgrade", false, "regenerate abstracts whose prompt_version differs from the current one")
+		regenerateReviewed = flag.Bool("regenerate-reviewed", false, "overwrite abstracts that have been reviewed by a person")
 	)
 	flag.Parse()
 
@@ -95,8 +96,26 @@ func run() error {
 
 		currentVer := fmt.Sprintf("%s@%d", summary.PromptVersion, *chunkWords)
 
-		if !*force && p.Summary != nil && p.Summary.Abstract != "" && !p.IsSummaryStale() {
-			if !*upgrade || p.Summary.PromptVersion == currentVer {
+		if !*force {
+			state := p.SummaryState()
+
+			// A reviewed abstract is never overwritten automatically. A person
+			// signed it off, and the transcript changing afterwards does not
+			// withdraw that approval; it only means the two may now disagree,
+			// which is the reviewer's call to make.
+			if state == pack.SummaryReviewed && !*regenerateReviewed {
+				if !*quiet {
+					log.Printf("skip %s: abstract is reviewed and the transcript has changed since; "+
+						"run fix-abstract to re-sync it, or pass -regenerate-reviewed to overwrite", base)
+				}
+				skipped++
+				continue
+			}
+
+			// A reviewed abstract may only reach here with -regenerate-reviewed,
+			// in which case it is treated as needing regeneration.
+			fresh := state == pack.SummaryFresh
+			if fresh && (!*upgrade || p.Summary.PromptVersion == currentVer) {
 				skipped++
 				continue
 			}

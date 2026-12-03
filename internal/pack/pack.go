@@ -416,6 +416,42 @@ func Load(path string) (*Pack, error) {
 	return &p, nil
 }
 
+// IsReviewed reports whether a person has signed off the abstract.
+func (p *Pack) IsReviewed() bool {
+	return p != nil && p.Summary != nil && p.Summary.Reviewed
+}
+
+// SummaryState describes the relationship between an abstract and the
+// transcript it was written from.
+type SummaryState string
+
+const (
+	SummaryMissing  SummaryState = "missing"
+	SummaryFresh    SummaryState = "fresh"
+	SummaryStale    SummaryState = "stale"
+	SummaryReviewed SummaryState = "reviewed"
+)
+
+// SummaryState reports whether an abstract needs regenerating, and whether a
+// person has already signed it off.
+//
+// SummaryReviewed means the abstract was approved by hand and the transcript
+// has changed since. It is distinct from SummaryStale because an automatic
+// run must not silently discard a human edit; the reviewer decides whether
+// the approval still stands.
+func (p *Pack) SummaryState() SummaryState {
+	if p == nil || p.Summary == nil || p.Summary.Abstract == "" {
+		return SummaryMissing
+	}
+	if p.IsSummaryStale() {
+		if p.IsReviewed() {
+			return SummaryReviewed
+		}
+		return SummaryStale
+	}
+	return SummaryFresh
+}
+
 // WriteAtomic writes the pack as indented JSON via a .part temp file + rename.
 func WriteAtomic(path string, p *Pack) error {
 	// Every tool-driven write advances UpdatedUTC automatically so no
