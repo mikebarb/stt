@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/mikebarb/stt/internal/corrections"
 	"github.com/mikebarb/stt/internal/pack"
@@ -70,18 +68,23 @@ func cmdFixTranscript(path string, flags map[string]string) error {
 	if !hasReplace {
 		return fmt.Errorf("--replace TEXT is required")
 	}
+	if find == replace {
+		return fmt.Errorf("--find and --replace are identical; nothing would change")
+	}
 	_, autoYes := flags["yes"]
 	_, caseSens := flags["case-sensitive"]
 	_, substring := flags["substring"]
+	_, dryRun := flags["dry-run"]
 
 	pattern := regexp.QuoteMeta(find)
 	if !substring {
-		first, _ := utf8.DecodeRuneInString(find)
-		last, _ := utf8.DecodeLastRuneInString(find)
-		if isWordRune(first) {
+		// Anchor on bytes, not runes: Go's \b is ASCII-only, so appending \b
+		// after a multi-byte rune such as "é" produces a pattern that can
+		// never match.
+		if corrections.IsASCIIWordByte(find[0]) {
 			pattern = `\b` + pattern
 		}
-		if isWordRune(last) {
+		if corrections.IsASCIIWordByte(find[len(find)-1]) {
 			pattern = pattern + `\b`
 		}
 	}
@@ -125,6 +128,15 @@ func cmdFixTranscript(path string, flags map[string]string) error {
 
 	if len(cands) == 0 {
 		fmt.Printf("no matches for %q in %s\n", find, filepath.Base(path))
+		return nil
+	}
+
+	if dryRun {
+		for _, c := range cands {
+			fmt.Printf("  seg %d (%s)\n   BEFORE: %s\n   AFTER:  %s\n",
+				c.idx, fmtMMSS(p.Transcript.Segments[c.idx].Start), c.before, c.after)
+		}
+		fmt.Println("dry run: no changes written")
 		return nil
 	}
 
@@ -201,8 +213,4 @@ func fmtMMSS(seconds float64) string {
 		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
 	}
 	return fmt.Sprintf("%02d:%02d", m, s)
-}
-
-func isWordRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }

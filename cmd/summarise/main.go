@@ -114,14 +114,20 @@ func run() error {
 		}
 
 		p.SetSummary(pack.SummaryInfo{
-			Abstract:      out.Abstract,
-			Model:         out.Model,
-			PromptVersion: out.PromptVersion,
+			Abstract:        out.Abstract,
+			Model:           out.Model,
+			PromptVersion:   out.PromptVersion,
+			UngroundedTerms: out.UngroundedTerms,
 		})
 		if err := pack.WriteAtomic(path, p); err != nil {
 			log.Printf("error %s: %v", base, err)
 			failed++
 			continue
+		}
+
+		if len(out.UngroundedTerms) > 0 {
+			log.Printf("WARNING %s: %d ungrounded term(s) - review before publication: %s",
+				base, len(out.UngroundedTerms), strings.Join(out.UngroundedTerms, ", "))
 		}
 
 		if *reviewOut != "" {

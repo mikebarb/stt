@@ -38,6 +38,7 @@ commands:
   verify       			check that every format regenerates identically
   apply-corrections  	apply a corrections.txt rule file to an existing pack
   fix-transcript     	interactively find and replace text in a pack's transcript
+  ungrounded         	list abstracts containing names absent from their transcript
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json
@@ -52,6 +53,7 @@ flags:
   --yes               apply all matches without prompting (fix-transcript)
   --case-sensitive    exact case match (fix-transcript)
   --substring 		  match inside words (default: whole-word match)
+  --dry-run           list matches without prompting or writing (fix-transcript)
 `)
 }
 
@@ -107,6 +109,8 @@ func run(args []string) error {
 		return cmdApplyCorrections(packPath, flags)
 	case "fix-transcript":
 		return cmdFixTranscript(packPath, flags)
+	case "ungrounded":
+		return cmdUngrounded(packPath, flags)
 	default:
 		usage()
 		return fmt.Errorf("unknown command %q", cmd)

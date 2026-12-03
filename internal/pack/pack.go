@@ -160,6 +160,7 @@ type SummaryInfo struct {
 	GeneratedUTC     string   `json:"generated_utc,omitempty"`
 	SourceTextSHA256 string   `json:"source_text_sha256,omitempty"`
 	Reviewed         bool     `json:"reviewed"`
+	UngroundedTerms  []string `json:"ungrounded_terms,omitempty"`
 }
 
 // BuildInput collects everything the transcriber knows at the end of a run.

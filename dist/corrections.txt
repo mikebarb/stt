@@ -26,6 +26,7 @@ The Oak and the Carve => The Oak and the Calf
 Arendelle in Scotland => Arundel in England
 Janelle Williams Parris => Jenell Williams Paris
 Williams Parris => Williams Paris
+tridum => triduum
 
 # "at L'Abri" rendered as "at lab" by all models tested.
 # Hazard: "at lab meeting" would be wrongly rewritten. Acceptable for this

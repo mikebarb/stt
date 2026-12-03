@@ -33,10 +33,11 @@ type Report struct {
 
 // Output is the result of summarising one pack.
 type Output struct {
-	Abstract      string
-	Model         string
-	PromptVersion string
-	Report        Report
+	Abstract        string
+	Model           string
+	PromptVersion   string
+	Report          Report
+	UngroundedTerms []string
 }
 
 // minAbstractWords is the floor below which an abstract is regenerated once.
@@ -143,6 +144,14 @@ func Summarise(ctx context.Context, c *Client, path string, cfg Config) (Output,
 	out.Abstract = strings.TrimSpace(abstract)
 	out.Model = cfg.Model
 	out.PromptVersion = cfg.PromptVersion
+
+	var sourceText strings.Builder
+	for _, ch := range chunks {
+		sourceText.WriteString(ch.Text)
+		sourceText.WriteByte('\n')
+	}
+	out.UngroundedTerms = UngroundedTerms(out.Abstract, sourceText.String(), cleaned.SourceFile)
+
 	out.Report.Elapsed = time.Since(started)
 	return out, nil
 }
