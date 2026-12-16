@@ -2,7 +2,8 @@ param(
     [string]$Model  = 'models\ggml-small.en-q5_1.bin',
     [string]$Dir    = 'C:\Users\Barbara\labri_audio_files\stt\batch_run',
     [switch]$Force,
-    [switch]$NoContext
+    [switch]$NoContext,
+    [switch]$All
 )
 
 if ([string]::IsNullOrWhiteSpace($Dir)) { throw "-Dir is empty; refusing to run" }
@@ -12,8 +13,9 @@ if (-not (Get-ChildItem -LiteralPath $Dir -Filter *.mp3 -ErrorAction SilentlyCon
     throw "no .mp3 files in $Dir"
 }
 
-$sttArgs = @('-m', $Model, '-dir', $Dir, '-all', '-audit', '0.2',
+$sttArgs = @('-m', $Model, '-dir', $Dir, '-audit', '0.2',
              '-corrections', 'dist\corrections.txt', '-on-interrupt', 'finish')
+if ($All)       { $sttArgs += '-all' }
 if ($Force) { $sttArgs += '-force' }
 if ($NoContext) { $sttArgs += '-no-context' }
 

@@ -217,7 +217,7 @@ func run() error {
 				*startSec, *endSec, *audit)
 
 			if *doStats {
-				if err := writeStatsAtomic(statsPath(outStem, tag), rs); err != nil {
+				if err := writeStatsAtomic(statsPath(outStem), rs); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: stats sidecar: %v\n", err)
 				}
 				if err := appendIndex(filepath.Dir(inputPath), rs); err != nil {
@@ -237,11 +237,11 @@ func run() error {
 	case *writeTxt || *all:
 		// --- standard set beside the input ---
 		stem := outputStem(inputPath, *startSec, *endSec)
-		paths := trioPaths(stem, tag)
+		paths := trioPaths(stem)
 		if *all {
-			paths[stem+"_"+tag+".srt"] = "srt"
-			paths[stem+"_"+tag+".vtt"] = "vtt"
-			paths[stem+"_"+tag+".timestamp.txt"] = "timestamp"
+			paths[stem+".srt"] = "srt"
+			paths[stem+".vtt"] = "vtt"
+			paths[stem+".timestamp.txt"] = "timestamp"
 		}
 
 		for path, format := range paths {
@@ -256,7 +256,7 @@ func run() error {
 		}
 
 		if *audit > 0 {
-			sidecar := stem + "_" + tag + ".audit.txt"
+			sidecar := stem + ".audit.txt"
 			n, err := writeAudit(sidecar, segs, *audit, tag)
 			if err != nil {
 				return err
@@ -264,7 +264,7 @@ func run() error {
 			fmt.Printf("audit: %d tokens below %.2f -> %s\n", n, *audit, sidecar)
 		}
 
-		if err := writeCorrectionsLog(stem+"_"+tag+".corrections.log",
+		if err := writeCorrectionsLog(stem+".corrections.log",
 			corr, tag, inputPath); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: corrections log: %v\n", err)
 		}
@@ -274,11 +274,11 @@ func run() error {
 		if err := recordStats(stem, filepath.Dir(inputPath), rs); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: stats: %v\n", err)
 		} else {
-			fmt.Printf("wrote stats %s\n", statsPath(stem, tag))
+			fmt.Printf("wrote stats %s\n", statsPath(stem))
 		}
 
 		// The archive record. Part of what makes a run "complete".
-		pPath := expectedPack(stem, tag)
+		pPath := expectedPack(stem)
 		if *packOut != "" {
 			pPath = *packOut
 		}
@@ -342,12 +342,11 @@ func modelTag(modelPath string) string {
 }
 
 // trioPaths maps default-trio filenames to their format names.
-func trioPaths(stem, tag string) map[string]string {
-	base := stem + "_" + tag
+func trioPaths(stem string) map[string]string {
 	return map[string]string{
-		base + ".txt":         "text",
-		base + ".markers.txt": "markers",
-		base + ".json":        "json",
+		stem + ".txt":         "text",
+		stem + ".markers.txt": "markers",
+		stem + ".json":        "json",
 	}
 }
 

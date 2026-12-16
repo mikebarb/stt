@@ -144,8 +144,8 @@ func computeStats(segs []whisper.Segment, inputPath, tag string,
 }
 
 // statsPath returns the sidecar path for a transcript stem.
-func statsPath(stem, tag string) string {
-	return stem + "_" + tag + ".stats.json"
+func statsPath(stem string) string {
+	return stem + ".stats.json"
 }
 
 // writeStatsAtomic writes the stats sidecar via .part + rename, matching the
@@ -186,7 +186,7 @@ func appendIndex(dir string, s runStats) error {
 // non-fatal to the transcription itself: the transcript is the product,
 // the statistics are a convenience.
 func recordStats(stem, dir string, s runStats) error {
-	if err := writeStatsAtomic(statsPath(stem, s.ModelUsed), s); err != nil {
+	if err := writeStatsAtomic(statsPath(stem), s); err != nil {
 		return fmt.Errorf("stats sidecar: %w", err)
 	}
 	if err := appendIndex(dir, s); err != nil {

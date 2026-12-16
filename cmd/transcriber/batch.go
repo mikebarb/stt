@@ -44,39 +44,37 @@ type batchConfig struct {
 // Discovery
 // ---------------------------------------------------------------------------
 
-// expectedOutputs lists the transcript artefacts a completed run leaves behind.
-func expectedOutputs(stem, tag string, all bool) map[string]string {
-	base := stem + "_" + tag
-	m := map[string]string{
-		base + ".txt":         "text",
-		base + ".markers.txt": "markers",
-		base + ".json":        "json",
+// expectedOutputs lists the optional derived transcript artefacts for a run.
+// By default (all == false) a batch run is pack-only; pass -all to also write
+// the six transcript/subtitle formats and sidecars.
+func expectedOutputs(stem string, all bool) map[string]string {
+	if !all {
+		return nil
 	}
-	if all {
-		m[base+".srt"] = "srt"
-		m[base+".vtt"] = "vtt"
-		m[base+".timestamp.txt"] = "timestamp"
+	return map[string]string{
+		stem + ".txt":           "text",
+		stem + ".markers.txt":   "markers",
+		stem + ".json":          "json",
+		stem + ".srt":           "srt",
+		stem + ".vtt":           "vtt",
+		stem + ".timestamp.txt": "timestamp",
 	}
-	return m
 }
 
 // expectedPack returns the archive record path for a completed run.
-//
-// Locally the pack is model-tagged, so re-transcribing with a better model
-// writes a new pack and leaves the previous one intact. The published copy in
-// R2 is renamed to <stem>.stt.json by the upload tool.
-func expectedPack(stem, tag string) string {
-	return stem + "_" + tag + ".stt.json"
+// Model, context flag, and prompt provenance live inside the pack rather than
+// in the filename; use a separate directory to compare runs side by side.
+func expectedPack(stem string) string {
+	return stem + ".stt.json"
 }
 
-// isComplete reports whether every artefact for this file and model exists,
-// including the pack. Making the pack part of completeness means a run that
-// produced transcripts but no archive record is retried rather than skipped.
+// isComplete reports whether this audio file already has its required outputs.
+// In default pack-only mode, the presence of <stem>.stt.json is completeness.
 func isComplete(stem string, cfg batchConfig) bool {
-	if !allExist(expectedOutputs(stem, cfg.tag, cfg.all)) {
+	if _, err := os.Stat(expectedPack(stem)); err != nil {
 		return false
 	}
-	if _, err := os.Stat(expectedPack(stem, cfg.tag)); err != nil {
+	if cfg.all && !allExist(expectedOutputs(stem, true)) {
 		return false
 	}
 	return true
@@ -447,43 +445,50 @@ func (s *batchState) avgRatioOr(def float64) float64 {
 	return def
 }
 
-// writeAll renders every artefact for one file: the transcript formats, the
-// audit, the corrections log, the pack, then the statistics.
+// writeAll renders the artefacts for one file. In default mode it writes the
+// pack and appends to transcripts.index.jsonl; with -all it also writes the
+// transcript formats, audit sidecar, corrections log, and .stats.json sidecar.
 func writeAll(f packFile, cfg batchConfig, corr *corrector, packCtx *packContext) (int, *pack.Pack, error) {
 	stem := outputStem(f.InputPath, cfg.startSec, cfg.endSec)
-	outputs := expectedOutputs(stem, cfg.tag, cfg.all)
+	outputs := expectedOutputs(stem, cfg.all)
 
-	if err := writeFormats(f.Segments, f.InputPath, cfg, f.AudioSec, outputs); err != nil {
-		return 0, nil, err
-	}
-
-	if cfg.audit > 0 {
-		sidecar := stem + "_" + cfg.tag + ".audit.txt"
-		var b strings.Builder
-		if _, err := writeAuditWriter(&b, f.Segments, cfg.audit, cfg.tag); err != nil {
+	if cfg.all {
+		if err := writeFormats(f.Segments, f.InputPath, cfg, f.AudioSec, outputs); err != nil {
 			return 0, nil, err
 		}
-		if err := writeFileAtomic(sidecar, []byte(b.String())); err != nil {
-			return 0, nil, err
+
+		if cfg.audit > 0 {
+			sidecar := stem + ".audit.txt"
+			var b strings.Builder
+			if _, err := writeAuditWriter(&b, f.Segments, cfg.audit, cfg.tag); err != nil {
+				return 0, nil, err
+			}
+			if err := writeFileAtomic(sidecar, []byte(b.String())); err != nil {
+				return 0, nil, err
+			}
+		}
+
+		// Corrections log - only written when at least one rule fired.
+		if err := writeCorrectionsLog(stem+".corrections.log", corr, cfg.tag, f.InputPath); err != nil {
+			return len(outputs), nil, err
 		}
 	}
 
-	// Corrections log - only written when at least one rule fired.
-	if err := writeCorrectionsLog(stem+"_"+cfg.tag+".corrections.log", corr, cfg.tag, f.InputPath); err != nil {
-		return len(outputs), nil, err
-	}
-
-	// The archive record. A failure here leaves the file incomplete, so the
-	// next run retries it rather than silently leaving a transcript with no
-	// provenance.
-	pk, err := packCtx.write(expectedPack(stem, cfg.tag), f)
+	// The archive record. Always written; a failure leaves the file incomplete
+	// so the next run retries it.
+	pk, err := packCtx.write(expectedPack(stem), f)
 	if err != nil {
 		return len(outputs), nil, fmt.Errorf("pack: %w", err)
 	}
 
 	// Diagnostics last: a stats failure must never cost a completed transcript.
-	if err := recordStats(stem, cfg.dir, f.Stats); err != nil {
-		return len(outputs), pk, err
+	if cfg.all {
+		if err := writeStatsAtomic(statsPath(stem), f.Stats); err != nil {
+			return len(outputs), pk, fmt.Errorf("stats sidecar: %w", err)
+		}
+	}
+	if err := appendIndex(cfg.dir, f.Stats); err != nil {
+		return len(outputs), pk, fmt.Errorf("stats index: %w", err)
 	}
 	return len(outputs), pk, nil
 }

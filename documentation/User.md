@@ -58,11 +58,13 @@ The transcriber writes transcribe-<yyyymmdd-hhmmss>.log into the audio folder it
 ## 3. Single-File Transcription
 
 ```powershell
-.\dist\transcriber.exe -m models\ggml-small.en-q5_1.bin -all -audit 0.2 `
+.\dist\transcriber.exe -m models\ggml-small.en-q5_1.bin -audit 0.2 `
     -corrections dist\corrections.txt "C:\path\to\lecture.mp3"
 ```
 
 Add `-no-context` to disable rolling context.
+
+Add `-all` is opt-in and writes the derived formats (.txt, .markers.txt, .json, .srt, .vtt, .timestamp.txt, .audit.txt, .stats.json).
 
 **Quick preview to console**
 
@@ -80,6 +82,53 @@ The batch prints:
 WARNING: repetition loop detected (density 42.8%, 334x) - re-transcribe with -no-context
   loop span 983s - 1636s (64 wpm, trigger unknown)
 ```
+
+The repetitions can be extracted using a powershell script.
+
+```powershell
+$dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
+
+Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
+    $p = [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json
+    if (-not $p.loop -or -not $p.loop.spans -or $p.loop.spans.Count -eq 0) { return }
+
+    "=== $($p.source.file)"
+    "    density=$($p.loop.density)  flagged=$($p.loop.flagged)  repetition_sec=$($p.statistics.repetition_seconds)"
+    foreach ($s in $p.loop.spans) {
+        "    {0,8:N1}s - {1,8:N1}s  ({2,6:N0}s)  {3,4} wpm  density={4}  trigger={5}" -f `
+            $s.start, $s.end, ($s.end - $s.start), $s.words_per_minute, $s.density, $s.trigger
+    }
+}
+```
+
+```Sample Output
+=== 1 Peter part 5_ 1 Peter 4 - Richard Bradford___6.mp3
+    density=0.012  flagged=False  repetition_sec=137.36
+       102.0s -    239.4s  (   137s)  87.362 wpm  density=0.55  trigger=music
+=== A Christian Approach to Art - John Hodges___31.mp3
+    density=0.839  flagged=True  repetition_sec=1324
+       461.7s -  1,785.7s  ( 1,324s)  9.063 wpm  density=1  trigger=unknown
+```
+**Insights**
+
+A music span is a region the summariser should skip, not a transcript the operator should redo. If music spans raised the warning, ___28 (Ben Keyes, Gospel Music) would have produced four spurious rerun warnings in the earlier corpus for four confirmed genuine songs.
+
+Understanding "1 Peter part 5" arithmetic — density 0.012 and a span of density 0.55
+
+That combination looks contradictory and is the interesting part.
+Span: 137 s, 87 wpm → roughly 200 words, and its own density is 0.55.
+Overall: loop.density = 0.012 over ~9,000 words → about 110 repeated words.
+So the overall figure is roughly the repeated-word count divided by total words, while the per-span figure is local to the span. The lecture is being flagged on the overall number, not the span's.
+That is the designed behaviour from the earlier work: density is capped at 1.0, computed per-window then aggregated, and only spans with trigger=unknown at low speaking rate indicate decoder lock. A high local density on a 137-second music track within a 62-minute lecture is background music — real content, not a failure.
+
+What the field repetition_sec=137.36 tells you
+
+It equals the span length exactly. So repetition_seconds is the sum of span durations including music spans — which is why the field was renamed from looped_seconds in the earlier session. Populated != flagged, and this pack is the cleanest demonstration of that.
+
+Note on using logs and packs
+
+The log warning covers only decoder-lock candidates. Music spans exist in the pack, are excluded from abstracts, and are deliberately silent in the log. Triage therefore cannot be done from the log alone — it needs the pack.
+
 
 **What to do**
 
@@ -116,7 +165,7 @@ Never edit a `.stt.json` file by hand. Always use `sttpack.exe` so `updated_utc`
 $dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
 Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
     $r = & ".\dist\sttpack.exe" verify $_.FullName 2>&1
-    if ($r -match "internally consistent") { "OK   %%MI0%%_.Name)" } else { "FAIL %%MI1%%_.Name)`n$r" }
+    if ($r -match "internally consistent") { "OK $($_.Name)" } else { "FAIL $($_.Name)`n$r" }
 }
 ```
 
@@ -135,8 +184,8 @@ Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
     $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
     [pscustomobject]@{ Hash = $j.source.audio_hash; File = $j.source.file }
 } | Group-Object Hash | Where-Object { $_.Count -gt 1 } | ForEach-Object {
-    "DUPLICATE (%%MI2%%_.Count)x) %%MI3%%_.Name):"
-    $_.Group | ForEach-Object { "  %%MI4%%_.File)" }
+    "DUPLICATE ($($_.Count)x) $($_.Name):"
+    $_.Group | ForEach-Object { "  $($_.File)" }
 }
 ```
 
@@ -296,28 +345,14 @@ The full 111-lecture corpus is about 5–6 hours.
 
 ### Audit abstracts for invented names
 
-```powershell
-$dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
-$stop = @('The','This','That','These','Those','His','Her','Him','She','They','Their','Its','Our',
-'In','Into','From','With','For','And','But','Not','Now','Then','When','What','Which','Who','Why',
-'How','Here','There','While','After','Before','Because','Rather','Through','Only','Even','Both',
-'Each','Every','Some','Such','Than','Thus','Very','Well','God','Christ','Jesus','Spirit','Church',
-'Old','New','Testament','Scripture','Bible','Christian','Christians','Lecture','Speaker','He','It')
-
-Get-ChildItem $dir -Filter "*.stt.json" | ForEach-Object {
-    $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
-    if (-not $j.summary.abstract) { return }
-    %%MI5%%j.summary.abstract, '\b(?:[A-Z][a-z]+(?:\s+[A-Z]\.)?\s+[A-Z][a-z]{2,})\b') |
-        ForEach-Object { $_.Value } | Sort-Object -Unique
-    $missing = $cands | Where-Object { %%MI6%%_) }
-    if ($missing) {
-        "{0,-80}  {1}" -f %%MI7%%_.Name.Length)), ($missing -join ' | ')
-    }
-}
+```
+powershell
+.\dist\sttpack.exe ungrounded --dir $dir --csv out\ungrounded.csv
 ```
 
-Speaker names and title fragments appear here by design. What matters is names that appear **nowhere** in the transcript — those are either model inventions or ASR garbles, and both are fixable.
+Lists capitalised names that appear in an abstract but not in that lecture's transcript. Expect a few benign hits (inflections such as Tahitian for Tahiti); read each flagged term in its transcript context, because a single occurrence of a plausible compound is where a substituted word hides.
 
+Speaker names and title fragments appear here by design. What matters is names that appear **nowhere** in the transcript — those are either model inventions or ASR garbles, and both are fixable.
 
 ---
 
@@ -329,7 +364,7 @@ All commands assume the project root (`C:\Users\Barbara\docker\stt`) and `$dir =
 
 | Script / Tool | Purpose | When to Use |
 |---|---|---|
-| `scripts\run-batch.ps1` | Production batch launcher for `transcriber.exe` (`-all`, `-audit 0.2`, `-corrections`, `-on-interrupt finish`). Accepts `-Model`, `-Dir`, `-Force`, `-NoContext`. | Every standard or overnight transcription batch, and isolated `-NoContext` loop re-runs. |
+| `scripts\run-batch.ps1` | Production batch launcher for `transcriber.exe` (`-all`, `-audit 0.2`, `-corrections`, `-on-interrupt finish`). Accepts `-Model`, `-Dir`, `-Force`, `-NoContext`, `-All`; default is pack-only. | Every standard or overnight transcription batch, and isolated `-NoContext` loop re-runs. |
 | `scripts\start-llm.ps1` | Starts local `llama-server.exe` on loopback port `18432` with `--parallel 1 --ctx-size 8192 --threads 5 --seed 42`. Accepts `-Model` (default 3B). | Before running `summarise.exe`, `classify.ps1`, or `extract-keywords.ps1`. Stop it before running `transcriber.exe`. |
 | `scripts\summarise-one.ps1` | Safe single-pack wrapper for `summarise.exe` (prevents PowerShell quoting/backtick mistakes). Accepts `-Pack`, `-Model`, `-Review`, `-ChunkWords`, `-Force`. | Testing a single lecture, spot re-runs, or prompt verification. |
 | `scripts\classify.ps1` | Runs local LLM genre classification against `data\genres.txt`. Resumable; supports `-Mode abstract\|title\|both`, `-Model`, `-Out`, `-Force`. | Experimental / future genre classification passes once taxonomy strategy is settled. |
@@ -350,8 +385,11 @@ All commands assume the project root (`C:\Users\Barbara\docker\stt`) and `$dir =
 ```powershell
 $dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
 Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
-    $r = & ".\dist\sttpack.exe" verify $_.FullName 2>&1
-    if ($r -match "internally consistent") { "OK   %%MI0%%_.Name)" } else { "FAIL %%MI1%%_.Name)`n$r" }
+    $j = [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json
+    [pscustomobject]@{ File = $_.Name; Hash = $j.source.audio_hash }
+} | Group-Object Hash | Where-Object { $_.Count -gt 1 } | ForEach-Object {
+    "DUPLICATE ($($_.Count)x) $($_.Name):"
+    $_.Group | ForEach-Object { "  $($_.File)" }
 }
 ```
 
@@ -402,26 +440,31 @@ Get-ChildItem $dir -Filter "*.stt.json" | ForEach-Object {
 #### 5. Detect duplicate audio files (exact hash & near-identical duration)
 **When to use:** Before or after a large batch to spot duplicate catalogue recordings under different IDs.
 
-```powershell
+```
+powershell
+
 $dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
 
-"--- Exact audio_hash duplicates ---"
-Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
-    $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
-    [pscustomobject]@{ Hash = $j.source.audio_hash; File = $j.source.file }
-} | Group-Object Hash | Where-Object { $_.Count -gt 1 } | ForEach-Object {
-    "DUPLICATE (%%MI2%%_.Count)x) %%MI3%%_.Name):"
-    $_.Group | ForEach-Object { "  %%MI4%%_.File)" }
+$table = Get-ChildItem -LiteralPath $dir -Filter "*.stt.json" -File | ForEach-Object {
+    $j = [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json
+    [pscustomobject]@{
+        ID        = if ($_.Name -match '___(\d+)') { $Matches[1] } else { '' }
+        PackFile  = $_.Name
+        AudioHash = $j.source.audio_hash
+    }
 }
 
-"--- Same duration (catches re-encoded duplicates) ---"
-Get-ChildItem $dir -Filter "*.stt.json" -File | ForEach-Object {
-    $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
-    [pscustomobject]@{ Sec = [math]::Round($j.source.duration_seconds, 0); File = $j.source.file }
-} | Group-Object Sec | Where-Object { $_.Count -gt 1 } | ForEach-Object {
-    "SAME DURATION (%%MI5%%_.Count)x) %%MI6%%_.Name)s:"
-    $_.Group | ForEach-Object { "  %%MI7%%_.File)" }
+$table | Sort-Object { if ($_.ID) { [int]$_.ID } else { 99999 } } | Format-Table -AutoSize
+$table | Export-Csv (Join-Path $dir "audio-hashes.csv") -NoTypeInformation -Encoding UTF8
+
+"--- duplicate audio ---"
+$dups = @($table | Group-Object AudioHash | Where-Object { $_.Count -gt 1 })
+foreach ($g in $dups) {
+    "DUPLICATE ($($g.Count)x) $($g.Name)"
+    $g.Group | ForEach-Object { "  $($_.PackFile)" }
 }
+"duplicate groups: $($dups.Count)"
+
 ```
 
 ---
@@ -444,40 +487,22 @@ Get-ChildItem $dir -Filter "*.stt.json" | ForEach-Object {
 #### 2. Audit abstracts for proper nouns absent from their transcripts
 **When to use:** After a batch summarisation to catch LLM-invented names/titles or garbled names. (Speaker names and title fragments appear normally; look for unexpected third-party names or titles.)
 
-```powershell
-$dir = "C:\Users\Barbara\labri_audio_files\stt\batch_run"
-$stop = @('The','This','That','These','Those','His','Her','Him','She','They','Their','Its','Our',
-'In','Into','From','With','For','And','But','Not','Now','Then','When','What','Which','Who','Why',
-'How','Here','There','While','After','Before','Because','Rather','Through','Only','Even','Both',
-'Each','Every','Some','Such','Than','Thus','Very','Well','God','Christ','Jesus','Spirit','Church',
-'Old','New','Testament','Scripture','Bible','Christian','Christians','Lecture','Speaker','He','It')
-
-Get-ChildItem $dir -Filter "*.stt.json" | ForEach-Object {
-    $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
-    if (-not $j.summary.abstract) { return }
-    %%MI8%%j.summary.abstract, '\b(?:[A-Z][a-z]+(?:\s+[A-Z]\.)?\s+[A-Z][a-z]{2,})\b') |
-        ForEach-Object { $_.Value } | Sort-Object -Unique |
-        Where-Object { %%MI9%%_ -split '\s+'); -not ($stop -contains $w[0]) }
-    $missing = $cands | Where-Object { %%MI10%%_) }
-    if ($missing) {
-        "{0,-85}  {1}" -f $_.Name.Substring(0, [Math]::Min(85, %%MI11%%missing -join ' | ')
-    }
-}
 ```
+powershell
+.\dist\sttpack.exe ungrounded --dir $dir --csv out\ungrounded.csv
+```
+Lists capitalised names that appear in an abstract but not in that lecture's transcript. Expect a few benign hits (inflections such as Tahitian for Tahiti); read each flagged term in its transcript context, because a single occurrence of a plausible compound is where a substituted word hides.
 
 #### 3. Search inside a pack's transcript by segment (safe — never floods the console)
 **When to use:** Checking whether a questionable name, title, or theological claim in an abstract actually came from the transcript. (Never run `Select-String` directly on `transcript.text`, which is one giant line.)
 
 ```powershell
 function Find-InPack {
-    param([string]%%MI12%%Pattern, [int]$Max = 10)
-    $j = Get-Content $Pack -Raw | ConvertFrom-Json
-    %%MI13%%j.transcript.segments | Where-Object { $_.text -match $Pattern })
-    if (%%MI14%%Pattern'"; return }
-    "--- $Pattern : %%MI15%%hits.Count) segment(s), first %%MI16%%Max,$hits.Count)) ---"
-    $hits | Select-Object -First $Max | ForEach-Object {
-        '{0,8:N1}s  {1}' -f $_.start, $_.text
-    }
+    param([string]$PackPath, [string]$Pattern, [int]$Max = 10)
+    $j = [IO.File]::ReadAllText($PackPath) | ConvertFrom-Json
+    $hits = @($j.transcript.segments | Where-Object { $_.text -match $Pattern })
+    "--- $Pattern : $($hits.Count) segment(s), first $([Math]::Min($Max,$hits.Count)) ---"
+    $hits | Select-Object -First $Max | ForEach-Object { "  {0,7:N1}s  {1}" -f $_.start, $_.text }
 }
 
 # Example:
@@ -557,8 +582,8 @@ Start-BitsTransfer -Source $url -Destination $dest -DisplayName "GGUF Download" 
 
 # Watch and finalise automatically:
 while (($j = Get-BitsTransfer -Name "GGUF Download").JobState -in 'Connecting','Transferring') {
-    %%MI21%%j.BytesTotal) { [math]::Round(100 * $j.BytesTransferred / $j.BytesTotal, 1) } else { 0 }
-    Write-Host ("{0:HH:mm:ss}  {1}% ({2:N0}/{3:N0} MB)" -f (Get-Date), %%MI22%%j.BytesTransferred/1MB), ($j.BytesTotal/1MB))
+    $pct = if ($j.BytesTotal) { [math]::Round(100 * $j.BytesTransferred / $j.BytesTotal, 1) } else { 0 }
+    Write-Host ("{0:HH:mm:ss}  {1}% ({2:N0}/{3:N0} MB)" -f (Get-Date), $pct, ($j.BytesTransferred/1MB), ($j.BytesTotal/1MB))
     Start-Sleep -Seconds 15
 }
 if ($j.JobState -eq 'Transferred') { $j | Complete-BitsTransfer }
