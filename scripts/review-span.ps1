@@ -60,14 +60,32 @@ if (-not (Test-Path -LiteralPath $csv)) { throw "no triage.csv in $Dir - run scr
 $all = @(Import-Csv -LiteralPath $csv -Encoding UTF8)
 
 if ($Row -gt 0) {
-    if ($Row -gt $all.Count) { throw "row $Row is beyond the sheet ($($all.Count) rows)" }
-    $s = $all[$Row - 1]
+    $s = $all | Where-Object {
+        $_.PSObject.Properties['row'] -and $_.row -ne '' -and [int]$_.row -eq $Row
+    } | Select-Object -First 1
+    if (-not $s -and $Row -le $all.Count) {
+        # fallback for sheets written before the row column existed
+        $s = $all[$Row - 1]
+    }
+    if (-not $s) { throw "no row numbered $Row in $csv" }
 } elseif ($Pack) {
-    $s = $all | Where-Object { $_.pack -eq $Pack -and [int]$_.span -eq $Span } | Select-Object -First 1
-    if (-not $s) { throw "no row for pack '$Pack' span $Span" }
+    $s = $all | Where-Object {
+        $_.pack -eq $Pack -and [int]$_.span -eq $Span -and
+        $_.status -notin @('resolved','removed')
+    } | Select-Object -First 1
+    if (-not $s) { throw "no active row for pack '$Pack' span $Span" }
 } else {
     throw "give either -Row or -Pack"
 }
+
+$st = if ($s.PSObject.Properties['status']) { $s.status } else { '' }
+if ($st -eq 'resolved' -or $st -eq 'removed') {
+    throw "row is $st (frozen history), not an active span"
+}
+
+$audioAbsent = ($s.PSObject.Properties['audio'] -and $s.audio -eq 'absent')
+if ($audioAbsent) { Write-Warning "audio is absent for $($s.pack) - VLC step skipped" }
+
 
 $packPath = Join-Path $Dir ($s.pack + '.stt.json')
 if (-not (Test-Path -LiteralPath $packPath)) { throw "pack not found: $packPath" }
@@ -103,7 +121,8 @@ $stop  = [int]([double]$s.end_s + $PadAfter)
 "audio   : {0}s -> {1}s" -f $start, $stop
 "markers : {0}  line {1}" -f $markers.Name, $line
 
-if (-not $NoAudio) {
+$skipAudio = $NoAudio -or $audioAbsent
+if (-not $skipAudio) {
     Start-Process -FilePath $vlcExe -ArgumentList @("--start-time=$start", "--stop-time=$stop", "`"$mp3`"")
 }
 if (-not $NoVim) {

@@ -40,6 +40,7 @@ commands:
   fix-transcript     	interactively find and replace text in a pack's transcript
   ungrounded         	list abstracts containing names absent from their transcript
   mark-reviewed      	sign off an abstract that needs no edit; re-syncs the transcript hash
+  review             play audio in VLC and edit transcript segments in gVim (updates pack)
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json
@@ -55,6 +56,16 @@ flags:
   --case-sensitive    exact case match (fix-transcript)
   --substring 		  match inside words (default: whole-word match)
   --dry-run           list matches without prompting or writing (fix-transcript)
+  --csv FILE         triage.csv or corrections.csv worklist (review)
+  --row N            row number in --csv (review)
+  --at TIME          jump to timestamp e.g. 5m53s, 05:53, 353 (review)
+  --end TIME         audio stop time (review)
+  --seg N            jump to segment index N (review)
+  --no-audio         skip launching VLC (review)
+  --no-editor        play audio and print info only, skip editor (review)
+  --pad-before SEC   seconds before start for VLC (default 10, review)
+  --pad-after SEC    seconds after end for VLC (default 20, review)
+
 `)
 }
 
@@ -73,6 +84,9 @@ func run(args []string) error {
 
 	cmd := args[0]
 	rest := args[1:]
+	if cmd == "review" {
+		return cmdReview(rest)
+	}
 
 	// Pull the pack path out: the first non-flag argument after the command.
 	packPath := ""
