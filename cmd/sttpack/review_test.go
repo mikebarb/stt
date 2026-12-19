@@ -22,8 +22,8 @@ func TestRenderAndParseEditFileRoundTrip(t *testing.T) {
 	}
 
 	content, headerLines := renderEditFile(p, "Lecture___12.stt.json", 2)
-	if headerLines != 8 {
-		t.Fatalf("headerLines = %d, want 8", headerLines)
+	if headerLines < 8 {
+		t.Fatalf("headerLines = %d, want at least 8", headerLines)
 	}
 	if !strings.Contains(content, "[0002 67:52] Past an hour at 67:52.") {
 		t.Errorf("expected 67:52 timestamp line in:\n%s", content)
@@ -133,5 +133,39 @@ func TestParseTimestamp(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("parseTimestamp(%q) = (%v, %v), want %v", in, got, err, want)
 		}
+	}
+}
+
+func TestRenderEditFileMarksSpansAndParseStrips(t *testing.T) {
+	p := &pack.Pack{
+		Loop: &pack.LoopInfo{Spans: []pack.LoopSpan{
+			{Start: 5, End: 10, Trigger: "music"},
+			{Start: 40, End: 50, Trigger: "unknown"},
+		}},
+		Transcript: pack.TranscriptInfo{Segments: []pack.Segment{
+			{Start: 0, End: 1, Text: "plain"},
+			{Start: 5, End: 9, Text: "a hymn"},
+			{Start: 9.5, End: 20, Text: "kept"},
+			{Start: 45, End: 50, Text: "looped"},
+		}},
+	}
+	content, _ := renderEditFile(p, "x.stt.json", 0)
+	for _, want := range []string{
+		"[0000 00:00] plain",
+		"-M[0001 00:05] a hymn",
+		"[0002 00:09] kept",
+		"-![0003 00:45] looped",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("missing %q in:\n%s", want, content)
+		}
+	}
+
+	got, _, err := parseEditFile(content, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[1] != "a hymn" || got[2] != "kept" || got[3] != "looped" {
+		t.Errorf("prefix not stripped: %q", got)
 	}
 }

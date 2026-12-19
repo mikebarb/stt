@@ -435,6 +435,39 @@ func resolveFromCSV(csvPath string, rowNum int, padAfter float64, padAfterExplic
 	return t, nil
 }
 
+// segmentMarkers returns one byte per segment describing what the summariser
+// does with it, using the same rule as internal/summary.Clean: a segment is
+// excluded when its MIDPOINT falls inside a recorded span, and every span is
+// excluded regardless of trigger.
+//
+//	'M' music  'L' laughter  '!' repeated or unintelligible  0 included
+func segmentMarkers(p *pack.Pack) []byte {
+	m := make([]byte, len(p.Transcript.Segments))
+	if p.Loop == nil {
+		return m
+	}
+	for i, s := range p.Transcript.Segments {
+		mid := (s.Start + s.End) / 2
+		for _, sp := range p.Loop.Spans {
+			if sp.End <= sp.Start {
+				continue
+			}
+			if mid >= sp.Start && mid < sp.End {
+				switch sp.Trigger {
+				case "music":
+					m[i] = 'M'
+				case "laughter":
+					m[i] = 'L'
+				default:
+					m[i] = '!'
+				}
+				break
+			}
+		}
+	}
+	return m
+}
+
 func renderEditFile(p *pack.Pack, packName string, targetSeg int) (string, int) {
 	var b strings.Builder
 	header := []string{
@@ -442,6 +475,9 @@ func renderEditFile(p *pack.Pack, packName string, targetSeg int) (string, int) 
 		fmt.Sprintf("# Audio: %s  (segments: %d)", p.Source.File, len(p.Transcript.Segments)),
 		fmt.Sprintf("# Target: seg %d (%s)", targetSeg, fmtMinSec(p.Transcript.Segments[targetSeg].Start)),
 		"#",
+		"# Lines starting with '-' are EXCLUDED from abstract generation (same rule as the summariser):",
+		"#   M = music span   L = laughter/audience noise   ! = repeated or unintelligible audio.",
+		"# Unmarked lines ARE included in the abstract. Do not remove these markers when editing.",
 		"# Edit text to the right of ']' on any line. You may edit anywhere in the lecture.",
 		"# Do NOT delete, add, reorder, or alter the [index mm:ss] prefix.",
 		"# Save and close the editor to preview and confirm changes. Close without saving to cancel.",
@@ -456,10 +492,15 @@ func renderEditFile(p *pack.Pack, packName string, targetSeg int) (string, int) 
 	if width < 4 {
 		width = 4
 	}
+	marks := segmentMarkers(p)
 	for i, seg := range p.Transcript.Segments {
 		text := strings.ReplaceAll(seg.Text, "\r", "")
 		text = strings.ReplaceAll(text, "\n", " ")
-		fmt.Fprintf(&b, "[%0*d %s] %s\r\n", width, i, fmtMinSec(seg.Start), text)
+		prefix := ""
+		if marks[i] != 0 {
+			prefix = "-" + string(marks[i])
+		}
+		fmt.Fprintf(&b, "%s[%0*d %s] %s\r\n", prefix, width, i, fmtMinSec(seg.Start), text)
 	}
 	return b.String(), len(header)
 }
@@ -473,6 +514,10 @@ func parseEditFile(content string, expectedCount int) ([]string, int, error) {
 		line := strings.TrimSuffix(rawLine, "\r")
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		// optional exclusion marker: "-M", "-L" or "-!" directly before '['
+		if i := strings.IndexByte(line, '['); i == 2 {
+			line = line[2:]
 		}
 		if !strings.HasPrefix(line, "[") {
 			return nil, lineNum, fmt.Errorf("line %d: missing [index mm:ss] prefix", lineNum)
@@ -783,6 +828,30 @@ func defaultReviewEditor() string {
 	return "notepad.exe"
 }
 
+// writeVimHighlight writes a small vimscript that colours excluded lines by
+// reason and reverses the target line, returning its path.
+func writeVimHighlight(targetLine int) (string, error) {
+	f, err := os.CreateTemp("", "sttpack-review-*.vim")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, `let g:stt_hlt_loaded = 1
+highlight STTLoop     cterm=bold ctermbg=52 ctermfg=15 guibg=#5f0000 guifg=#ffffff
+highlight STTMusic    ctermbg=24 ctermfg=15 guibg=#005f87 guifg=#ffffff
+highlight STTLaughter ctermbg=94 ctermfg=0  guibg=#af8700 guifg=#000000
+highlight STTTarget   cterm=bold,reverse
+call matchadd('STTLoop', '^-!.*')
+call matchadd('STTMusic', '^-M\[.*')
+call matchadd('STTLaughter', '^-L\[.*')
+call matchaddpos('STTTarget', [[%d]])
+`, targetLine)
+	if err != nil {
+		return "", err
+	}
+	return f.Name(), nil
+}
+
 func runReviewEditor(editorFlag, tmpPath string, lineNum int) error {
 	spec := strings.TrimSpace(editorFlag)
 	if spec == "" {
@@ -793,6 +862,10 @@ func runReviewEditor(editorFlag, tmpPath string, lineNum int) error {
 
 	switch base {
 	case "gvim", "gvim.exe", "vim", "vim.exe", "nvim", "nvim.exe":
+		if vimScript, err := writeVimHighlight(lineNum); err == nil {
+			defer os.Remove(vimScript)
+			args = append(args, "-c", "source "+filepath.ToSlash(vimScript))
+		}
 		if lineNum > 0 {
 			args = append(args, fmt.Sprintf("+%d", lineNum))
 		}
