@@ -73,7 +73,7 @@ func cmdReview(args []string) error {
 		if err != nil || rowNum < 1 {
 			return fmt.Errorf("invalid --row %q (must be a positive integer)", rowStr)
 		}
-		target, err = resolveFromCSV(csvPath, rowNum, padBefore, padAfter, padAfterExplicit)
+		target, err = resolveFromCSV(csvPath, rowNum, padAfter, padAfterExplicit)
 		if err != nil {
 			return err
 		}
@@ -81,7 +81,7 @@ func cmdReview(args []string) error {
 		if packArg == "" {
 			return fmt.Errorf("review requires either a pack file or --csv FILE --row N")
 		}
-		target, err = resolveDirect(packArg, flags, padBefore, padAfter, padAfterExplicit)
+		target, err = resolveDirect(packArg, flags, padAfter, padAfterExplicit)
 		if err != nil {
 			return err
 		}
@@ -281,7 +281,7 @@ func parseReviewArgs(args []string) (string, map[string]string, error) {
 	return packArg, flags, nil
 }
 
-func resolveDirect(packPath string, flags map[string]string, padBefore, padAfter float64, padAfterExplicit bool) (reviewTarget, error) {
+func resolveDirect(packPath string, flags map[string]string, padAfter float64, padAfterExplicit bool) (reviewTarget, error) {
 	t := reviewTarget{
 		packPath: packPath,
 		segIdx:   -1,
@@ -314,7 +314,7 @@ func resolveDirect(packPath string, flags map[string]string, padBefore, padAfter
 	return t, nil
 }
 
-func resolveFromCSV(csvPath string, rowNum int, padBefore, padAfter float64, padAfterExplicit bool) (reviewTarget, error) {
+func resolveFromCSV(csvPath string, rowNum int, padAfter float64, padAfterExplicit bool) (reviewTarget, error) {
 	var t reviewTarget
 	t.segIdx = -1
 

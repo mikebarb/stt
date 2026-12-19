@@ -88,7 +88,7 @@ func TestResolveFromCSVWithBOM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := resolveFromCSV(triageCSV, 1, 10, 20, false)
+	got, err := resolveFromCSV(triageCSV, 1, 20, false)
 	if err != nil {
 		t.Fatalf("triage row 1: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestResolveFromCSVWithBOM(t *testing.T) {
 	if got.startSec != 102.0 || got.stopSec != 259.4 || !got.hasStop {
 		t.Errorf("window = %.1f..%.1f (hasStop=%v)", got.startSec, got.stopSec, got.hasStop)
 	}
-	if _, err := resolveFromCSV(triageCSV, 2, 10, 20, false); err == nil {
+	if _, err := resolveFromCSV(triageCSV, 2, 20, false); err == nil {
 		t.Errorf("expected frozen row 2 to be rejected")
 	}
 
@@ -110,7 +110,7 @@ func TestResolveFromCSVWithBOM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got2, err := resolveFromCSV(corrCSV, 3, 10, 20, false)
+	got2, err := resolveFromCSV(corrCSV, 3, 20, false)
 	if err != nil {
 		t.Fatalf("corrections row 3: %v", err)
 	}

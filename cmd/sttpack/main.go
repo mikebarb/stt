@@ -40,10 +40,13 @@ commands:
   fix-transcript     	interactively find and replace text in a pack's transcript
   ungrounded         	list abstracts containing names absent from their transcript
   mark-reviewed      	sign off an abstract that needs no edit; re-syncs the transcript hash
-  review             play audio in VLC and edit transcript segments in gVim (updates pack)
+  review                play audio in VLC and edit transcript segments in gVim (updates pack)
+  slim                  project the pack into stt-slim/1 (<stem>.slim.json)
+  index                 rebuild transcripts.index.jsonl from the packs in --dir
+
 
 flags:
-  --format NAME       text|timestamp|markers|srt|vtt|json
+    --format NAME       text|timestamp|markers|srt|vtt|json|all  (all writes every file beside the pack)
   --threshold FLOAT   audit probability threshold (default: the pack's own)
   --out FILE          write to FILE instead of stdout
   --abstract FILE     file containing the abstract text
@@ -65,7 +68,7 @@ flags:
   --no-editor        play audio and print info only, skip editor (review)
   --pad-before SEC   seconds before start for VLC (default 10, review)
   --pad-after SEC    seconds after end for VLC (default 20, review)
-
+  --out FILE         output path (extract, audit, slim)
 `)
 }
 
@@ -103,6 +106,10 @@ func run(args []string) error {
 
 	flags := parseFlags(rest)
 
+	if cmd == "index" {
+		return cmdIndex(flags)
+	}
+
 	switch cmd {
 	case "info":
 		return cmdInfo(packPath)
@@ -128,6 +135,8 @@ func run(args []string) error {
 		return cmdUngrounded(packPath, flags)
 	case "mark-reviewed":
 		return cmdMarkReviewed(packPath)
+	case "slim":
+		return cmdSlim(packPath, flags)
 	default:
 		usage()
 		return fmt.Errorf("unknown command %q", cmd)
@@ -221,6 +230,14 @@ func cmdExtract(path string, flags map[string]string) error {
 		name = "text"
 	}
 
+	// --format all writes every derived artefact for this pack beside it
+	// (or in --out as a directory): the six standard formats, the audit
+	// report, the statistics record and the slim projection. Names carry no
+	// model tag, matching the pack itself.
+	if strings.EqualFold(name, "all") {
+		return cmdExtractAll(path, p, flags)
+	}
+
 	out := flags["out"]
 	if out == "" {
 		return p.ExtractFormat(os.Stdout, name)
@@ -232,6 +249,105 @@ func cmdExtract(path string, flags map[string]string) error {
 	}
 	defer f.Close()
 	return p.ExtractFormat(f, name)
+}
+
+// extFor maps a format name to the file extension used beside the pack.
+func extFor(name string) string {
+	switch strings.ToLower(name) {
+	case "text":
+		return "txt"
+	case "timestamp":
+		return "timestamp.txt"
+	case "markers":
+		return "markers.txt"
+	default:
+		return name
+	}
+}
+
+func cmdExtractAll(path string, p *pack.Pack, flags map[string]string) error {
+	stem := strings.TrimSuffix(filepath.Base(path), ".stt.json")
+
+	outDir := filepath.Dir(path)
+	if d := flags["out"]; d != "" {
+		if info, err := os.Stat(d); err == nil && !info.IsDir() {
+			return fmt.Errorf("--out %q exists and is not a directory", d)
+		}
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+		outDir = d
+	}
+
+	if p.Run.Truncated {
+		return fmt.Errorf("%s: partial run (run.truncated = true); use a single format for partial transcripts", stem)
+	}
+
+	// the slim needs the raw bytes exactly as stored, so stt_sha256 matches
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+
+	written := []string{}
+	for _, name := range []string{"text", "timestamp", "markers", "srt", "vtt", "json"} {
+		target := filepath.Join(outDir, stem+"."+extFor(name))
+		f, err := os.Create(target)
+		if err != nil {
+			return err
+		}
+		if err := p.ExtractFormat(f, name); err != nil {
+			f.Close()
+			return fmt.Errorf("%s: %w", filepath.Base(target), err)
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		written = append(written, filepath.Base(target))
+	}
+
+	// audit report at the pack's own threshold
+	target := filepath.Join(outDir, stem+".audit.txt")
+	f, err := os.Create(target)
+	if err != nil {
+		return err
+	}
+	_, err = p.ExtractAudit(f, 0.0)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", filepath.Base(target), err)
+	}
+	written = append(written, filepath.Base(target))
+
+	// statistics: the same record as one line of the index, pretty-printed
+	target = filepath.Join(outDir, stem+".stats.json")
+	stats, err := json.MarshalIndent(indexLineFromPack(p), "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(target, append(stats, '\n'), 0o644); err != nil {
+		return err
+	}
+	written = append(written, filepath.Base(target))
+
+	// slim projection, identical to `sttpack slim`
+	target = filepath.Join(outDir, stem+".slim.json")
+	_, slimBytes, _, err := buildSlimFromBytes(raw)
+	if err != nil {
+		return fmt.Errorf("slim: %w", err)
+	}
+	if err := os.WriteFile(target, slimBytes, 0o644); err != nil {
+		return err
+	}
+	written = append(written, filepath.Base(target))
+
+	fmt.Printf("%s: wrote %d files to %s\n", stem, len(written), outDir)
+	for _, w := range written {
+		fmt.Printf("  %s\n", w)
+	}
+	return nil
 }
 
 func cmdAudit(path string, flags map[string]string) error {

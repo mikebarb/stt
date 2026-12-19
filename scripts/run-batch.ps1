@@ -23,6 +23,8 @@ $started = Get-Date
 & "dist\transcriber.exe" @sttArgs
 $code = $LASTEXITCODE
 
+& "dist\sttpack.exe" index --dir $Dir
+
 "--- exit $code after $([int]((Get-Date) - $started).TotalMinutes) min"
 Get-ChildItem -LiteralPath $Dir -Filter 'transcribe-*.log' -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -ge $started } |
