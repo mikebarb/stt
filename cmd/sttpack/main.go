@@ -43,6 +43,7 @@ commands:
   review                play audio in VLC and edit transcript segments in gVim (updates pack)
   slim                  project the pack into stt-slim/1 (<stem>.slim.json)
   index                 rebuild out\transcripts.index.jsonl from the packs in --dir
+  review-abstract       walk --dir in filename order; edit, sign off or skip each abstract
   triage-sheet          rebuild out\triage.csv from the packs in --dir (keeps decisions; freezes vanished rows)
   corrections-sheet     rebuild out\corrections.csv from the packs' correction ledgers in --dir
 
@@ -72,6 +73,7 @@ flags:
   --pad-before SEC    seconds before start for VLC (default 10, review)
   --pad-after SEC     seconds after end for VLC (default 20, review)
   --out FILE          output path (extract, audit, slim)
+  --editor CMD        editor for review-abstract (default: gVim if installed, else Notepad)
 `)
 }
 
@@ -99,6 +101,9 @@ func run(args []string) error {
 	// Directory-level commands do not require a positional pack path.
 	if cmd == "index" {
 		return cmdIndex(flags)
+	}
+	if cmd == "review-abstract" {
+		return cmdReviewAbstract(flags)
 	}
 	if cmd == "triage-sheet" {
 		return cmdTriageSheet(flags)

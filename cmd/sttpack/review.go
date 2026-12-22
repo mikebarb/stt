@@ -1012,10 +1012,10 @@ highlight STTLoop     cterm=bold ctermbg=52 ctermfg=15 guibg=#8f0000 guifg=#ffff
 highlight STTMusic    ctermbg=24 ctermfg=15 guibg=#005f87 guifg=#ffffff
 highlight STTLaughter ctermbg=94 ctermfg=0  guibg=#af8700 guifg=#000000
 highlight STTTarget   cterm=bold,reverse
-call matchadd('STTLoop', '^-!.*')
-call matchadd('STTMusic', '^-M\[.*')
-call matchadd('STTLaughter', '^-L\[.*')
-call matchaddpos('STTTarget', [[%d]])
+call matchadd('STTLoop', '^-!.*', 101)
+call matchadd('STTMusic', '^-M\[.*', 101)
+call matchadd('STTLaughter', '^-L\[.*', 101)
+call matchaddpos('STTTarget', [[%d]], 101)
 `, targetLine)
 	if err != nil {
 		return "", err
@@ -1024,6 +1024,13 @@ call matchaddpos('STTTarget', [[%d]])
 }
 
 func runReviewEditor(editorFlag, tmpPath string, lineNum int) error {
+	return runReviewEditorWith(editorFlag, tmpPath, lineNum, "")
+}
+
+// runReviewEditorWith is runReviewEditor plus an optional second vimscript
+// (sourced after the highlight script) — used by review-abstract to highlight
+// ungrounded terms. extraScript is removed by the caller.
+func runReviewEditorWith(editorFlag, tmpPath string, lineNum int, extraScript string) error {
 	spec := strings.TrimSpace(editorFlag)
 	if spec == "" {
 		spec = defaultReviewEditor()
@@ -1036,6 +1043,9 @@ func runReviewEditor(editorFlag, tmpPath string, lineNum int) error {
 		if vimScript, err := writeVimHighlight(lineNum); err == nil {
 			defer os.Remove(vimScript)
 			args = append(args, "-c", "source "+filepath.ToSlash(vimScript))
+		}
+		if extraScript != "" {
+			args = append(args, "-c", "source "+filepath.ToSlash(extraScript))
 		}
 		if lineNum > 0 {
 			args = append(args, fmt.Sprintf("+%d", lineNum))
