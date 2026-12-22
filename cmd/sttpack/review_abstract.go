@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mikebarb/stt/internal/pack"
 	"github.com/mikebarb/stt/internal/summary"
@@ -67,7 +68,7 @@ func cmdReviewAbstract(flags map[string]string) error {
 			len(strings.Fields(p.Summary.Abstract)), p.IsReviewed())
 		if err := reviewAbstractOne(path, flags); err != nil {
 			if errors.Is(err, errQuitPass) {
-				fmt.Printf("pass stopped: %d reviewed, %d already reviewed, %d without abstract\n",
+				fmt.Printf("pass stopped: %d visited, %d already reviewed, %d without abstract\n",
 					done, skipped, noAbstract)
 				return nil
 			}
@@ -76,7 +77,7 @@ func cmdReviewAbstract(flags map[string]string) error {
 		}
 		done++
 	}
-	fmt.Printf("pass complete: %d reviewed, %d already reviewed, %d without abstract\n",
+	fmt.Printf("pass complete: %d visited, %d already reviewed, %d without abstract\n",
 		done, skipped, noAbstract)
 	return nil
 }
@@ -285,8 +286,10 @@ func applyTranscriptEdits(p *pack.Pack, packPath, trPath string, reader *bufio.R
 		if mk := strings.TrimSuffix(packPath, ".stt.json") + ".markers.txt"; fileExists(mk) {
 			_ = os.Remove(mk)
 		}
-		if trial.IsSummaryStale() {
-			fmt.Println("transcript changed; the abstract is now stale")
+		if trial.IsSummaryStale() && trial.Summary != nil {
+			if err := askQueueRegen(packPath, len(edits), reader); err != nil {
+				return err
+			}
 		}
 		return cmdVerify(packPath)
 	case "e", "edit":
@@ -394,4 +397,53 @@ call matchaddpos('STTTarget', [[%d]], 101)
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+// queuePath returns the regeneration queue for the folder holding packPath.
+func queuePath(packPath string) string {
+	return filepath.Join(filepath.Dir(packPath), "out", "summarise-queue.txt")
+}
+
+// appendQueue records a regeneration decision for one pack. action is "regen"
+// or "hold"; reason records what triggered the question. The summariser drains
+// only "regen" lines; "hold" is kept as the record of a declined decision.
+func appendQueue(packPath, reason, action string) error {
+	q := queuePath(packPath)
+	if err := os.MkdirAll(filepath.Dir(q), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(q, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	stem := strings.TrimSuffix(filepath.Base(packPath), ".stt.json")
+	_, err = fmt.Fprintf(f, "%s %s %s %s\n",
+		time.Now().UTC().Format("20060102T150405Z"), stem, reason, action)
+	return err
+}
+
+// askQueueRegen is asked after a transcript edit has been applied: the
+// abstract no longer matches the transcript, and the decision to regenerate
+// is made now, while the context is on screen, but runs later against the
+// summariser. Default is yes.
+func askQueueRegen(packPath string, nEdits int, reader *bufio.Reader) error {
+	fmt.Printf("\ntranscript changed (%d segment(s)).\n", nEdits)
+	fmt.Println("The abstract no longer matches the transcript exactly.")
+	fmt.Print("Regenerate the abstract at the next summariser run? [Y]es / [n]o, keep it as approved / [l]ater: ")
+	switch readAnswer(reader) {
+	case "", "y", "yes":
+		if err := appendQueue(packPath, "transcript-edit", "regen"); err != nil {
+			return err
+		}
+		fmt.Printf("queued for regeneration (nothing has run): %s\n", queuePath(packPath))
+	case "n", "no":
+		if err := appendQueue(packPath, "transcript-edit", "hold"); err != nil {
+			return err
+		}
+		fmt.Println("recorded: keep the approved abstract; not queued")
+	default: // later
+		fmt.Println("not queued; the abstract stays stale until you decide")
+	}
+	return nil
 }

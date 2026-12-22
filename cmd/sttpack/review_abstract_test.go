@@ -70,3 +70,32 @@ func TestWriteAbstractDecisionSignsOffAndResyncs(t *testing.T) {
 		t.Error("summary should be fresh after sign-off")
 	}
 }
+
+func TestAppendQueueRecordsRegenAndHold(t *testing.T) {
+	dir := t.TempDir()
+	packPath := filepath.Join(dir, "talk___1.stt.json")
+	sheetWrite(t, packPath, sheetTestPackNoSpans)
+
+	if err := appendQueue(packPath, "transcript-edit", "regen"); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendQueue(packPath, "transcript-edit", "hold"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(queuePath(packPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 queue lines, got %d:\n%s", len(lines), data)
+	}
+	f := strings.Fields(lines[0])
+	// <utc> <stem> <reason> <action>
+	if len(f) != 4 || f[1] != "talk___1" || f[2] != "transcript-edit" || f[3] != "regen" {
+		t.Errorf("bad regen line: %q", lines[0])
+	}
+	if !strings.HasSuffix(lines[1], " hold") {
+		t.Errorf("bad hold line: %q", lines[1])
+	}
+}

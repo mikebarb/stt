@@ -2,7 +2,7 @@
 .PRACTICAL USE CASE
 & .\scripts\Sync-Mp3Directories.ps1 `
 -PathSource 'C:\Users\Barbara\labri_audio_files' `
--PathExceptions 'C:\Users\Barbara\labri_audio_files\stt\finalised' `
+-PathExceptions 'C:\Users\Barbara\labri_audio_files\stt\finalised', 'C:\Users\Barbara\labri_audio_files\stt\batch_transcribed'  `
 -PathDestination 'C:\Users\Barbara\labri_audio_files\stt\batch_run' `
 -CopyLimit 20 (-Copy when ready to copy) 
 

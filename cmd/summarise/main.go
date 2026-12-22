@@ -42,21 +42,32 @@ func run() error {
 		quiet              = flag.Bool("q", false, "suppress progress output")
 		upgrade            = flag.Bool("upgrade", false, "regenerate abstracts whose prompt_version differs from the current one")
 		regenerateReviewed = flag.Bool("regenerate-reviewed", false, "overwrite abstracts that have been reviewed by a person")
+		queue              = flag.String("queue", "", "drain a regeneration queue written by sttpack review-abstract (packs live beside the queue's out\\ folder)")
 	)
 	flag.Parse()
 
-	if (*dir == "") == (*single == "") {
-		return fmt.Errorf("pass exactly one of -dir or -pack")
+	nModes := 0
+	for _, on := range []bool{*dir != "", *single != "", *queue != ""} {
+		if on {
+			nModes++
+		}
 	}
+	if nModes != 1 {
+		return fmt.Errorf("pass exactly one of -dir, -pack or -queue")
+	}
+
 	if err := summary.ValidateEndpoint(*endpoint, *allowRemote); err != nil {
 		return err
 	}
 
-	paths, err := collect(*dir, *single)
+	paths, queued, err := collect(*dir, *single, *queue)
 	if err != nil {
 		return err
 	}
 	if len(paths) == 0 {
+		if *queue != "" {
+			return fmt.Errorf("queue %s has no regen lines (hold lines are kept but not run)", *queue)
+		}
 		return fmt.Errorf("no .stt.json packs found")
 	}
 
@@ -86,6 +97,7 @@ func run() error {
 
 	for _, path := range paths {
 		base := filepath.Base(path)
+		stem := strings.TrimSuffix(base, ".stt.json")
 
 		p, err := pack.Load(path)
 		if err != nil {
@@ -103,7 +115,7 @@ func run() error {
 			// signed it off, and the transcript changing afterwards does not
 			// withdraw that approval; it only means the two may now disagree,
 			// which is the reviewer's call to make.
-			if state == pack.SummaryReviewed && !*regenerateReviewed {
+			if state == pack.SummaryReviewed && !*regenerateReviewed && !queued[stem] {
 				if !*quiet {
 					log.Printf("skip %s: abstract is reviewed and the transcript has changed since; "+
 						"run fix-abstract to re-sync it, or pass -regenerate-reviewed to overwrite", base)
@@ -156,6 +168,13 @@ func run() error {
 		}
 
 		done++
+		if *queue != "" {
+			// Satisfied: drop this pack's lines from the queue. Hold lines
+			// for other packs, failures and missing packs stay for the next run.
+			if err := removeQueueLine(*queue, stem); err != nil {
+				log.Printf("warning %s: queue: %v", base, err)
+			}
+		}
 		if !*quiet {
 			note := ""
 			if out.Report.ExcludedSpans > 0 {
@@ -171,6 +190,22 @@ func run() error {
 		}
 	}
 
+	if *queue != "" {
+		remaining, err := readQueue(*queue)
+		if err == nil {
+			regenLeft, holdLeft := 0, 0
+			for _, l := range remaining {
+				if l.Action == "regen" {
+					regenLeft++
+				} else {
+					holdLeft++
+				}
+			}
+			log.Printf("queue drained: %d regenerated, %d still queued (missing or failed), %d on hold",
+				done, regenLeft, holdLeft)
+		}
+	}
+
 	log.Printf("summarise complete: %d done, %d skipped, %d failed, total %s",
 		done, skipped, failed, time.Since(started).Round(time.Second))
 
@@ -180,22 +215,80 @@ func run() error {
 	return nil
 }
 
-func collect(dir, single string) ([]string, error) {
+// collect builds the pack list for one run. In queue mode the paths come from
+// the "regen" lines of the queue file (packs live in the folder above out\),
+// and queued[stem] is true so the reviewed guard can be bypassed for those
+// packs alone.
+func collect(dir, single, queueFile string) (paths []string, queued map[string]bool, err error) {
+	queued = map[string]bool{}
 	if single != "" {
-		return []string{single}, nil
+		return []string{single}, queued, nil
+	}
+	if queueFile != "" {
+		dir = filepath.Dir(filepath.Dir(queueFile)) // <dir>\out\summarise-queue.txt -> <dir>
+		lines, err := readQueue(queueFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, l := range lines {
+			if l.Action != "regen" {
+				continue
+			}
+			path := filepath.Join(dir, l.Stem+".stt.json")
+			if !queued[l.Stem] {
+				paths = append(paths, path)
+			}
+			queued[l.Stem] = true
+		}
+		sort.Strings(paths)
+		return paths, queued, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []string
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".stt.json") {
 			continue
 		}
-		out = append(out, filepath.Join(dir, e.Name()))
+		paths = append(paths, filepath.Join(dir, e.Name()))
 	}
-	sort.Strings(out)
+	sort.Strings(paths)
+	return paths, queued, nil
+}
+
+// queueLine is one record of the regeneration queue:
+//
+//	<utc> <stem> <reason> <regen|hold>
+type queueLine struct {
+	UTC    string
+	Stem   string
+	Reason string
+	Action string
+}
+
+func readQueue(path string) ([]queueLine, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []queueLine
+	for _, raw := range strings.Split(string(data), "\n") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		f := strings.Fields(raw)
+		if len(f) < 4 {
+			continue // blank or malformed lines are ignored, not fatal
+		}
+		out = append(out, queueLine{
+			UTC:    f[0],
+			Stem:   strings.Join(f[1:len(f)-2], " "),
+			Reason: f[len(f)-2],
+			Action: f[len(f)-1],
+		})
+	}
 	return out, nil
 }
 
@@ -216,4 +309,25 @@ func appendReview(path string, p *pack.Pack, out summary.Output) error {
 func dur(seconds float64) string {
 	t := int(seconds)
 	return fmt.Sprintf("%dm%02ds", t/60, t%60)
+}
+
+// removeQueueLine rewrites the queue without any line for stem, atomically.
+func removeQueueLine(path, stem string) error {
+	lines, err := readQueue(path)
+	if err != nil {
+		return err
+	}
+	var keep []string
+	for _, l := range lines {
+		if l.Stem == stem {
+			continue
+		}
+		keep = append(keep, strings.Join([]string{l.UTC, l.Stem, l.Reason, l.Action}, " "))
+	}
+	tmp := path + ".tmp"
+	data := []byte(strings.Join(keep, "\n") + "\n")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
