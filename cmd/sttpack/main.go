@@ -43,11 +43,15 @@ commands:
   review                play audio in VLC and edit transcript segments in gVim (updates pack)
   slim                  project the pack into stt-slim/1 (<stem>.slim.json)
   index                 rebuild out\transcripts.index.jsonl from the packs in --dir
+  triage-sheet          rebuild out\triage.csv from the packs in --dir (keeps decisions; freezes vanished rows)
+  corrections-sheet     rebuild out\corrections.csv from the packs' correction ledgers in --dir
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json|all  (all writes every file beside the pack)
   --threshold FLOAT   audit probability threshold (default: the pack's own)
   --out FILE          write to FILE instead of stdout
+  --dir DIR           directory of packs (index, triage-sheet, corrections-sheet)
+  --allow-empty       permit a rebuild that finds no active rows (sheets)
   --abstract FILE     file containing the abstract text
   --model NAME        summarisation model that produced the abstract
   --prompt-version V  prompt version that produced the abstract
@@ -96,7 +100,12 @@ func run(args []string) error {
 	if cmd == "index" {
 		return cmdIndex(flags)
 	}
-
+	if cmd == "triage-sheet" {
+		return cmdTriageSheet(flags)
+	}
+	if cmd == "corrections-sheet" {
+		return cmdCorrectionsSheet(flags)
+	}
 	// Pull the pack path out: the first non-flag argument after the command.
 	packPath := ""
 	for _, a := range rest {
