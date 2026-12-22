@@ -238,7 +238,11 @@ func (s *batchState) status() (name string, elapsed, expected time.Duration, pct
 // ---------------------------------------------------------------------------
 
 func runBatch(cfg batchConfig) error {
-	logPath := filepath.Join(cfg.dir,
+	outDir := filepath.Join(cfg.dir, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return fmt.Errorf("create out dir: %w", err)
+	}
+	logPath := filepath.Join(outDir,
 		"transcribe-"+time.Now().Format("20060102-150405")+".log")
 	lf, err := os.Create(logPath)
 	if err != nil {

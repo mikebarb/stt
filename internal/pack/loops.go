@@ -44,21 +44,32 @@ type LoopSpan struct {
 	ContentLoss bool    `json:"suspected_content_loss"`
 }
 
+// TimeRange is a half-open [Start, End) interval in seconds.
+// Used by LoopInfo.Included to record regions inside a detected span that a
+// reviewer has explicitly kept for abstract generation.
+type TimeRange struct {
+	Start  float64 `json:"start"`
+	End    float64 `json:"end"`
+	Marker string  `json:"marker,omitempty"` // M, L or ! for manual exclusions
+}
+
 // LoopInfo records the repetition analysis for one transcript.
 //
 // Density is the fraction of the transcript consumed by the most-repeated
 // n-gram. It is the discriminating measure: mean token confidence cannot
 // detect repetition, because repeated text is emitted confidently.
 type LoopInfo struct {
-	N                 int        `json:"n"`
-	Count             int        `json:"count"`
-	Density           float64    `json:"density"`
-	Flagged           bool       `json:"flagged"`
-	Phrase            string     `json:"phrase"`
-	FirstSeconds      float64    `json:"first_seconds"`
-	LastSeconds       float64    `json:"last_seconds"`
-	RepetitionSeconds float64    `json:"repetition_seconds"`
-	Spans             []LoopSpan `json:"spans,omitempty"`
+	N                 int         `json:"n"`
+	Count             int         `json:"count"`
+	Density           float64     `json:"density"`
+	Flagged           bool        `json:"flagged"`
+	Phrase            string      `json:"phrase"`
+	FirstSeconds      float64     `json:"first_seconds"`
+	LastSeconds       float64     `json:"last_seconds"`
+	RepetitionSeconds float64     `json:"repetition_seconds"`
+	Spans             []LoopSpan  `json:"spans,omitempty"`
+	Included          []TimeRange `json:"included,omitempty"`
+	ManualExcluded    []TimeRange `json:"manual_excluded,omitempty"`
 }
 
 // IsLoop reports whether the transcript is looping rather than merely

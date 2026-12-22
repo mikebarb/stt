@@ -35,7 +35,7 @@ go.work.sum
 
 # Build outputs
 build/
-dist/*
+dist/
 !dist/corrections.txt
 third_party/whisper.cpp/build/
 *.exe

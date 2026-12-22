@@ -101,7 +101,10 @@ func cmdIndex(flags map[string]string) error {
 
 	out := flags["out"]
 	if out == "" {
-		out = filepath.Join(dir, "transcripts.index.jsonl")
+		out = filepath.Join(dir, "out", "transcripts.index.jsonl")
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
 	}
 
 	var b strings.Builder

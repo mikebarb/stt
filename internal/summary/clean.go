@@ -31,6 +31,15 @@ type packView struct {
 			End     float64 `json:"end"`
 			Trigger string  `json:"trigger"`
 		} `json:"spans"`
+		Included []struct {
+			Start float64 `json:"start"`
+			End   float64 `json:"end"`
+		} `json:"included"`
+		ManualExcluded []struct {
+			Start  float64 `json:"start"`
+			End    float64 `json:"end"`
+			Marker string  `json:"marker"`
+		} `json:"manual_excluded"`
 	} `json:"loop"`
 }
 
@@ -75,12 +84,15 @@ func Clean(path string) (Cleaned, error) {
 			if s.End <= s.Start {
 				continue
 			}
+
 			reason := "unintelligible or repeated audio"
-			if s.Trigger == "music" {
+			switch s.Trigger {
+			case "music":
 				reason = "music"
-			} else if s.Trigger == "laughter" {
+			case "laughter":
 				reason = "laughter and audience noise"
 			}
+
 			out.Excluded = append(out.Excluded, ExcludedSpan{
 				StartSeconds: round3(s.Start),
 				EndSeconds:   round3(s.End),
@@ -90,11 +102,47 @@ func Clean(path string) (Cleaned, error) {
 			})
 		}
 	}
+
+	if v.Loop != nil {
+		for _, r := range v.Loop.ManualExcluded {
+			if r.End <= r.Start {
+				continue
+			}
+			trigger := ""
+			switch r.Marker {
+			case "M":
+				trigger = "music"
+			case "L":
+				trigger = "laughter"
+			}
+			out.Excluded = append(out.Excluded, ExcludedSpan{
+				StartSeconds: round3(r.Start),
+				EndSeconds:   round3(r.End),
+				Seconds:      round3(r.End - r.Start),
+				Trigger:      trigger,
+				Reason:       "excluded by reviewer",
+			})
+		}
+	}
+
 	sort.Slice(out.Excluded, func(i, j int) bool {
 		return out.Excluded[i].StartSeconds < out.Excluded[j].StartSeconds
 	})
 	for _, s := range out.Excluded {
 		out.ExcludedSeconds += s.Seconds
+	}
+
+	var included []timeRange
+	if v.Loop != nil {
+		for _, r := range v.Loop.Included {
+			if r.End <= r.Start {
+				continue
+			}
+			included = append(included, timeRange{
+				start: round3(r.Start),
+				end:   round3(r.End),
+			})
+		}
 	}
 
 	segs := v.Transcript.Segments
@@ -127,7 +175,7 @@ func Clean(path string) (Cleaned, error) {
 			continue
 		}
 		sp, inside := spanFor(seg.Start, seg.End, out.Excluded)
-		if inside {
+		if inside && !inTimeRanges(seg.Start, seg.End, included) {
 			if !runOpen {
 				runOpen = true
 				runEnd = sp.EndSeconds
@@ -162,6 +210,21 @@ func spanFor(start, end float64, spans []ExcludedSpan) (ExcludedSpan, bool) {
 		}
 	}
 	return ExcludedSpan{}, false
+}
+
+type timeRange struct {
+	start float64
+	end   float64
+}
+
+func inTimeRanges(start, end float64, ranges []timeRange) bool {
+	mid := (start + end) / 2
+	for _, r := range ranges {
+		if mid >= r.start && mid < r.end {
+			return true
+		}
+	}
+	return false
 }
 
 func isMarker(s string) bool { return strings.HasPrefix(s, "[...") }

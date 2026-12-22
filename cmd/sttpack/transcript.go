@@ -18,7 +18,7 @@ import (
 func cmdApplyCorrections(path string, flags map[string]string) error {
 	rulesPath := flags["rules"]
 	if rulesPath == "" {
-		rulesPath = filepath.Join("dist", "corrections.txt")
+		rulesPath = defaultCorrectionsPath()
 	}
 
 	corr, err := corrections.Load(rulesPath, true)
@@ -59,6 +59,16 @@ func cmdApplyCorrections(path string, flags map[string]string) error {
 		fmt.Printf("  seg %4d: %q => %q  (%s)\n", a.Segment, a.From, a.To, a.Rule)
 	}
 	return nil
+}
+
+func defaultCorrectionsPath() string {
+	if exe, err := os.Executable(); err == nil {
+		p := filepath.Join(filepath.Dir(exe), "corrections.txt")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "corrections.txt"
 }
 
 // cmdFixTranscript interactively replaces occurrences of --find with --replace

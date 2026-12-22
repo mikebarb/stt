@@ -171,7 +171,7 @@ func cmdReview(args []string) error {
 			return fmt.Errorf("read edit file: %w", err)
 		}
 
-		newTexts, badLine, parseErr := parseEditFile(string(raw), len(p.Transcript.Segments))
+		newTexts, marked, badLine, parseErr := parseEditFileWithMarks(string(raw), len(p.Transcript.Segments))
 		if parseErr != nil {
 			fmt.Fprintf(os.Stderr, "\nedit error: %v\n", parseErr)
 			fmt.Print("Fix in editor or abort? [e]dit again / [a]bort (default e): ")
@@ -187,21 +187,37 @@ func cmdReview(args []string) error {
 		}
 
 		edits := computeEdits(p.Transcript.Segments, newTexts)
-		if len(edits) == 0 {
+		mc := computeMarkChanges(p, marked)
+
+		if len(edits) == 0 && !mc.changed() {
 			fmt.Println("no changes; pack unchanged")
 			return nil
 		}
 
 		// Run a trial refresh on a copy so we can check for dissolved music
 		// spans before asking for confirmation, without mutating p.
-		trial, applied, err := applyEditsToCopy(p, edits)
+		trial, applied, err := applyReviewChanges(p, edits, mc)
 		if err != nil {
 			return fmt.Errorf("refresh trial pack: %w", err)
 		}
 
-		fmt.Printf("\n%d segment(s) changed:\n", len(edits))
-		for _, ed := range edits {
-			fmt.Printf("  seg %4d (%s): %q -> %q\n", ed.idx, fmtMinSec(ed.start), ed.from, ed.to)
+		if len(edits) > 0 {
+			fmt.Printf("\n%d segment(s) changed:\n", len(edits))
+			for _, ed := range edits {
+				fmt.Printf("  seg %4d (%s): %q -> %q\n", ed.idx, fmtMinSec(ed.start), ed.from, ed.to)
+			}
+		}
+
+		if mc.changed() {
+			fmt.Printf("\nabstract inclusion changed (%d newly included, %d newly excluded):\n",
+				len(mc.includedSegs), len(mc.excludedSegs))
+			for _, r := range mc.newIncluded {
+				fmt.Printf("  include %s - %s\n", fmtMinSec(r.Start), fmtMinSec(r.End))
+			}
+			for _, r := range mc.newExcluded {
+				fmt.Printf("  exclude %s - %s (%s)\n", fmtMinSec(r.Start), fmtMinSec(r.End), r.Marker)
+			}
+
 		}
 
 		oldMusic := countMusicSpans(p.Loop)
@@ -213,12 +229,19 @@ func cmdReview(args []string) error {
 				oldMusic-newMusic, oldMusic, newMusic)
 		}
 
-		fmt.Printf("\nApply %d edit(s) to %s? [y]es / [N]o / [e]dit again: ",
-			len(edits), filepath.Base(target.packPath))
+		fmt.Printf("\nApply changes to %s? [y]es / [N]o / [e]dit again: ",
+			filepath.Base(target.packPath))
 		ans := readAnswer(reader)
 		switch ans {
 		case "e", "edit":
-			jumpLine = headerLines + edits[0].idx + 1
+			switch {
+			case len(edits) > 0:
+				jumpLine = headerLines + edits[0].idx + 1
+			case len(mc.includedSegs) > 0:
+				jumpLine = headerLines + mc.includedSegs[0] + 1
+			case len(mc.excludedSegs) > 0:
+				jumpLine = headerLines + mc.excludedSegs[0] + 1
+			}
 			continue
 		case "y", "yes":
 			if err := pack.WriteAtomic(target.packPath, trial); err != nil {
@@ -234,8 +257,8 @@ func cmdReview(args []string) error {
 			if trial.IsSummaryStale() {
 				stale = "  [summary now stale - run summarise.exe or sttpack fix-abstract]"
 			}
-			fmt.Printf("transcript updated (%d edit(s), updated_utc=%s)%s\n",
-				len(applied), trial.UpdatedUTC, stale)
+			fmt.Printf("pack updated (text edits=%d, included ranges=%d, updated_utc=%s)%s\n",
+				len(applied), len(mc.newIncluded), trial.UpdatedUTC, stale)
 			return cmdVerify(target.packPath)
 		default:
 			fmt.Println("cancelled; pack unchanged")
@@ -383,6 +406,11 @@ func resolveFromCSV(csvPath string, rowNum int, padAfter float64, padAfterExplic
 	}
 	csvDir := filepath.Dir(csvPath)
 	t.packPath = filepath.Join(csvDir, packStem+".stt.json")
+	if !fileExists(t.packPath) && strings.EqualFold(filepath.Base(csvDir), "out") {
+		if parent := filepath.Join(filepath.Dir(csvDir), packStem+".stt.json"); fileExists(parent) {
+			t.packPath = parent
+		}
+	}
 
 	if v := get(matched, "start_s"); v != "" {
 		s, err := strconv.ParseFloat(v, 64)
@@ -435,10 +463,64 @@ func resolveFromCSV(csvPath string, rowNum int, padAfter float64, padAfterExplic
 	return t, nil
 }
 
+// rawSpanMark returns the exclusion marker for segment s based on detected
+// spans alone, ignoring manual Loop.Included overrides. Uses the same midpoint
+// rule as internal/summary.Clean.
+func rawSpanMark(s pack.Segment, spans []pack.LoopSpan) byte {
+	mid := (s.Start + s.End) / 2
+	for _, sp := range spans {
+		if sp.End <= sp.Start {
+			continue
+		}
+		if mid >= sp.Start && mid < sp.End {
+			switch sp.Trigger {
+			case "music":
+				return 'M'
+			case "laughter":
+				return 'L'
+			default:
+				return '!'
+			}
+		}
+	}
+	return 0
+}
+
+// inIncluded reports whether segment s's midpoint falls inside a manually
+// included range.
+func inIncluded(s pack.Segment, ranges []pack.TimeRange) bool {
+	mid := (s.Start + s.End) / 2
+	for _, r := range ranges {
+		if r.End <= r.Start {
+			continue
+		}
+		if mid >= r.Start && mid < r.End {
+			return true
+		}
+	}
+	return false
+}
+
+// manualMark returns the manual-exclusion letter for segment s, or 0.
+func manualMark(s pack.Segment, ranges []pack.TimeRange) byte {
+	mid := (s.Start + s.End) / 2
+	for _, r := range ranges {
+		if r.End <= r.Start {
+			continue
+		}
+		if mid >= r.Start && mid < r.End {
+			if r.Marker == "" {
+				return '!'
+			}
+			return r.Marker[0]
+		}
+	}
+	return 0
+}
+
 // segmentMarkers returns one byte per segment describing what the summariser
-// does with it, using the same rule as internal/summary.Clean: a segment is
-// excluded when its MIDPOINT falls inside a recorded span, and every span is
-// excluded regardless of trigger.
+// does with it, using the same rule as internal/summary.Clean: excluded when
+// its midpoint is inside a recorded span and not inside Loop.Included.
 //
 //	'M' music  'L' laughter  '!' repeated or unintelligible  0 included
 func segmentMarkers(p *pack.Pack) []byte {
@@ -447,23 +529,15 @@ func segmentMarkers(p *pack.Pack) []byte {
 		return m
 	}
 	for i, s := range p.Transcript.Segments {
-		mid := (s.Start + s.End) / 2
-		for _, sp := range p.Loop.Spans {
-			if sp.End <= sp.Start {
-				continue
-			}
-			if mid >= sp.Start && mid < sp.End {
-				switch sp.Trigger {
-				case "music":
-					m[i] = 'M'
-				case "laughter":
-					m[i] = 'L'
-				default:
-					m[i] = '!'
-				}
-				break
-			}
+		if inIncluded(s, p.Loop.Included) {
+			continue
 		}
+		m[i] = rawSpanMark(s, p.Loop.Spans)
+
+		if mk := manualMark(s, p.Loop.ManualExcluded); mk != 0 {
+			m[i] = mk
+		}
+
 	}
 	return m
 }
@@ -477,8 +551,9 @@ func renderEditFile(p *pack.Pack, packName string, targetSeg int) (string, int) 
 		"#",
 		"# Lines starting with '-' are EXCLUDED from abstract generation (same rule as the summariser):",
 		"#   M = music span   L = laughter/audience noise   ! = repeated or unintelligible audio.",
-		"# Unmarked lines ARE included in the abstract. Do not remove these markers when editing.",
+		"# Unmarked lines ARE included in the abstract. Delete a '-' marker to include that line (or add '-M'/'-!'/'-L' back to re-exclude).",
 		"# Edit text to the right of ']' on any line. You may edit anywhere in the lecture.",
+		"# To change what the abstract sees: delete a '-' marker to include a line, or add -M / -L / -! before '[' to exclude it.",
 		"# Do NOT delete, add, reorder, or alter the [index mm:ss] prefix.",
 		"# Save and close the editor to preview and confirm changes. Close without saving to cancel.",
 		"#",
@@ -506,8 +581,14 @@ func renderEditFile(p *pack.Pack, packName string, targetSeg int) (string, int) 
 }
 
 func parseEditFile(content string, expectedCount int) ([]string, int, error) {
+	texts, _, badLine, err := parseEditFileWithMarks(content, expectedCount)
+	return texts, badLine, err
+}
+
+func parseEditFileWithMarks(content string, expectedCount int) ([]string, []byte, int, error) {
 	lines := strings.Split(content, "\n")
 	out := make([]string, 0, expectedCount)
+	marked := make([]byte, 0, expectedCount)
 
 	for lineIdx, rawLine := range lines {
 		lineNum := lineIdx + 1
@@ -515,48 +596,41 @@ func parseEditFile(content string, expectedCount int) ([]string, int, error) {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		// optional exclusion marker: "-M", "-L" or "-!" directly before '['
-		if i := strings.IndexByte(line, '['); i == 2 {
+		hasMark := byte(0)
+		if strings.HasPrefix(line, "-M[") || strings.HasPrefix(line, "-L[") || strings.HasPrefix(line, "-![") {
+			hasMark = line[1]
 			line = line[2:]
 		}
 		if !strings.HasPrefix(line, "[") {
-			return nil, lineNum, fmt.Errorf("line %d: missing [index mm:ss] prefix", lineNum)
+			return nil, nil, lineNum, fmt.Errorf("line %d: missing [index mm:ss] prefix", lineNum)
 		}
 		closeBracket := strings.IndexByte(line, ']')
 		if closeBracket < 0 {
-			return nil, lineNum, fmt.Errorf("line %d: missing closing ']'", lineNum)
+			return nil, nil, lineNum, fmt.Errorf("line %d: missing closing ']'", lineNum)
 		}
 		meta := strings.Fields(line[1:closeBracket])
 		if len(meta) != 2 {
-			return nil, lineNum, fmt.Errorf("line %d: invalid prefix %q (expected [index mm:ss])", lineNum, line[:closeBracket+1])
+			return nil, nil, lineNum, fmt.Errorf("line %d: invalid prefix %q (expected [index mm:ss])", lineNum, line[:closeBracket+1])
 		}
 		idx, err := strconv.Atoi(meta[0])
 		if err != nil {
-			return nil, lineNum, fmt.Errorf("line %d: invalid segment index %q", lineNum, meta[0])
+			return nil, nil, lineNum, fmt.Errorf("line %d: invalid segment index %q", lineNum, meta[0])
 		}
 		if idx != len(out) {
-			return nil, lineNum, fmt.Errorf("line %d: got segment index %d, expected %d (do not delete, add, or reorder lines)",
+			return nil, nil, lineNum, fmt.Errorf("line %d: got segment index %d, expected %d (do not delete, add, or reorder lines)",
 				lineNum, idx, len(out))
 		}
-
-		rest := line[closeBracket+1:]
-		var text string
-		switch {
-		case rest == "":
-			text = ""
-		case rest[0] == ' ':
-			text = rest[1:]
-		default:
-			return nil, lineNum, fmt.Errorf("line %d: expected a space after ']'", lineNum)
+		text := line[closeBracket+1:]
+		if len(text) > 0 && text[0] == ' ' {
+			text = text[1:]
 		}
 		out = append(out, text)
+		marked = append(marked, hasMark)
 	}
-
 	if len(out) != expectedCount {
-		return nil, len(lines), fmt.Errorf("expected %d segments, found %d (a trailing segment was deleted)",
-			expectedCount, len(out))
+		return nil, nil, 0, fmt.Errorf("got %d segments, expected %d", len(out), expectedCount)
 	}
-	return out, 0, nil
+	return out, marked, 0, nil
 }
 
 func computeEdits(segs []pack.Segment, newTexts []string) []segEdit {
@@ -649,11 +723,94 @@ func diffWords(oldText, newText string) (string, string) {
 	return from, to
 }
 
-func applyEditsToCopy(p *pack.Pack, edits []segEdit) (*pack.Pack, []pack.CorrectionApplied, error) {
+type markChange struct {
+	newIncluded  []pack.TimeRange
+	newExcluded  []pack.TimeRange
+	includedSegs []int
+	excludedSegs []int
+}
+
+func (mc markChange) changed() bool {
+	return len(mc.includedSegs) > 0 || len(mc.excludedSegs) > 0
+}
+
+// computeMarkChanges derives the pack's Included and ManualExcluded lists from
+// the markers as edited. Unmarked segments inside a span need an Included
+// range; marked segments outside a span need a ManualExcluded range.
+func computeMarkChanges(p *pack.Pack, marks []byte) markChange {
+	var mc markChange
+	segs := p.Transcript.Segments
+	var spans []pack.LoopSpan
+	if p.Loop != nil {
+		spans = p.Loop.Spans
+	}
+	orig := segmentMarkers(p)
+
+	runStart := -1
+	var runMark byte
+	flush := func(last int) {
+		if runStart < 0 {
+			return
+		}
+		r := pack.TimeRange{Start: segs[runStart].Start, End: segs[last].End}
+		if r.End <= r.Start {
+			r.End = r.Start + 0.001
+		}
+		if runMark == 0 {
+			mc.newIncluded = append(mc.newIncluded, r)
+		} else {
+			r.Marker = string(runMark)
+			mc.newExcluded = append(mc.newExcluded, r)
+		}
+		runStart = -1
+	}
+
+	for i, s := range segs {
+		want := marks[i]
+		if want != 0 && orig[i] == 0 {
+			mc.excludedSegs = append(mc.excludedSegs, i)
+		}
+		if want == 0 && orig[i] != 0 {
+			mc.includedSegs = append(mc.includedSegs, i)
+		}
+		inSpan := rawSpanMark(s, spans) != 0
+		need, recorded := byte(0), false
+		if inSpan && want == 0 {
+			recorded = true
+		}
+		if !inSpan && want != 0 {
+			need, recorded = want, true
+		}
+		if !recorded || (runStart >= 0 && runMark != need) {
+			flush(i - 1)
+		}
+		if recorded && runStart < 0 {
+			runStart, runMark = i, need
+		}
+	}
+	flush(len(segs) - 1)
+	return mc
+}
+
+func applyReviewChanges(p *pack.Pack, edits []segEdit, mc markChange) (*pack.Pack, []pack.CorrectionApplied, error) {
 	trial := *p
 	trial.Transcript.Segments = append([]pack.Segment(nil), p.Transcript.Segments...)
 	if p.Corrections.Applied != nil {
 		trial.Corrections.Applied = append([]pack.CorrectionApplied(nil), p.Corrections.Applied...)
+	}
+	if p.Loop != nil {
+		lp := *p.Loop
+		if p.Loop.Spans != nil {
+			lp.Spans = append([]pack.LoopSpan(nil), p.Loop.Spans...)
+		}
+		if p.Loop.Included != nil {
+			lp.Included = append([]pack.TimeRange(nil), p.Loop.Included...)
+		}
+		trial.Loop = &lp
+	}
+	if p.Summary != nil {
+		sm := *p.Summary
+		trial.Summary = &sm
 	}
 
 	applied := make([]pack.CorrectionApplied, 0, len(edits))
@@ -667,9 +824,23 @@ func applyEditsToCopy(p *pack.Pack, edits []segEdit) (*pack.Pack, []pack.Correct
 		})
 	}
 
-	if err := trial.RefreshTranscript(applied, "", ""); err != nil {
-		return nil, nil, err
+	if len(edits) > 0 {
+		if err := trial.RefreshTranscript(applied, "", ""); err != nil {
+			return nil, nil, err
+		}
 	}
+
+	if mc.changed() {
+		if trial.Loop == nil {
+			trial.Loop = &pack.LoopInfo{}
+		}
+		trial.Loop.Included = mc.newIncluded
+		trial.Loop.ManualExcluded = mc.newExcluded
+		if trial.Summary != nil && trial.Summary.SourceTextSHA256 == trial.Transcript.TextSHA256 {
+			trial.Summary.SourceTextSHA256 = "stale:abstract-inclusion-changed"
+		}
+	}
+
 	return &trial, applied, nil
 }
 
@@ -837,7 +1008,7 @@ func writeVimHighlight(targetLine int) (string, error) {
 	}
 	defer f.Close()
 	_, err = fmt.Fprintf(f, `let g:stt_hlt_loaded = 1
-highlight STTLoop     cterm=bold ctermbg=52 ctermfg=15 guibg=#5f0000 guifg=#ffffff
+highlight STTLoop     cterm=bold ctermbg=52 ctermfg=15 guibg=#8f0000 guifg=#ffffff
 highlight STTMusic    ctermbg=24 ctermfg=15 guibg=#005f87 guifg=#ffffff
 highlight STTLaughter ctermbg=94 ctermfg=0  guibg=#af8700 guifg=#000000
 highlight STTTarget   cterm=bold,reverse

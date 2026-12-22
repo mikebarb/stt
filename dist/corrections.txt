@@ -59,7 +59,7 @@ at lab => at L'Abri
 
 # "Pontus" in 1 Peter 1:1, misheard as "Pontius" by every model tested.
 # Hazard: Pontius Pilate. Safe while the corpus is lecture material.
-Pontius => Pontus
+# Pontius => Pontus
 
 # --- Context-sensitive cases, shown for reference ---
 

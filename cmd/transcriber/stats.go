@@ -163,7 +163,11 @@ func writeStatsAtomic(path string, s runStats) error {
 // re-transcription with a different model adds a row rather than replacing
 // the previous experiment.
 func appendIndex(dir string, s runStats) error {
-	path := filepath.Join(dir, "transcripts.index.jsonl")
+	outDir := filepath.Join(dir, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(outDir, "transcripts.index.jsonl")
 
 	line, err := json.Marshal(s)
 	if err != nil {

@@ -288,6 +288,23 @@ func run() error {
 			fmt.Printf("wrote pack %s\n", pPath)
 		}
 
+	case *packOut != "":
+		// --- pack-only beside the input (or at explicit -pack path) ---
+		stem := outputStem(inputPath, *startSec, *endSec)
+		pPath := *packOut
+		if strings.EqualFold(pPath, "auto") {
+			pPath = expectedPack(stem)
+		}
+		rs := computeStats(segs, inputPath, tag, audioSeconds, elapsed,
+			*startSec, *endSec, *audit)
+		if _, err := packCtx.write(pPath, newPackFile(rs)); err != nil {
+			return fmt.Errorf("pack: %w", err)
+		}
+		fmt.Printf("wrote pack %s\n", pPath)
+		if err := appendIndex(filepath.Dir(pPath), rs); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: stats index: %v\n", err)
+		}
+
 	default:
 		// --- stdout: no side files, report to stderr ---
 		var buf bytes.Buffer

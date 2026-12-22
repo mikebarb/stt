@@ -169,3 +169,46 @@ func TestRenderEditFileMarksSpansAndParseStrips(t *testing.T) {
 		t.Errorf("prefix not stripped: %q", got)
 	}
 }
+
+func TestReviewMarkerRemovalUpdatesIncludedAndStalesSummary(t *testing.T) {
+	p := &pack.Pack{
+		Loop: &pack.LoopInfo{Spans: []pack.LoopSpan{
+			{Start: 10, End: 50, Trigger: "music"},
+		}},
+		Transcript: pack.TranscriptInfo{
+			TextSHA256: "abc123",
+			Segments: []pack.Segment{
+				{Start: 10, End: 20, Text: "intro before song"},
+				{Start: 20, End: 40, Text: "[Music]"},
+				{Start: 40, End: 50, Text: "commentary after song"},
+			},
+		},
+		Summary: &pack.SummaryInfo{Abstract: "Old.", SourceTextSHA256: "abc123"},
+	}
+
+	content, _ := renderEditFile(p, "x.stt.json", 0)
+	// Reviewer deletes -M from seg 0 and seg 2, leaving seg 1 excluded.
+	edited := strings.Replace(content, "-M[0000 00:10]", "[0000 00:10]", 1)
+	edited = strings.Replace(edited, "-M[0002 00:40]", "[0002 00:40]", 1)
+
+	_, marked, _, err := parseEditFileWithMarks(edited, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc := computeMarkChanges(p, marked)
+	if !mc.changed() || len(mc.newIncluded) != 2 {
+		t.Fatalf("unexpected markChange: %+v", mc)
+	}
+
+	trial, _, err := applyReviewChanges(p, nil, mc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !trial.IsSummaryStale() {
+		t.Error("expected summary to be marked stale")
+	}
+	marks := segmentMarkers(trial)
+	if marks[0] != 0 || marks[1] != 'M' || marks[2] != 0 {
+		t.Errorf("post-save marks = %v, want [0 'M' 0]", marks)
+	}
+}

@@ -42,33 +42,32 @@ commands:
   mark-reviewed      	sign off an abstract that needs no edit; re-syncs the transcript hash
   review                play audio in VLC and edit transcript segments in gVim (updates pack)
   slim                  project the pack into stt-slim/1 (<stem>.slim.json)
-  index                 rebuild transcripts.index.jsonl from the packs in --dir
-
+  index                 rebuild out\transcripts.index.jsonl from the packs in --dir
 
 flags:
-    --format NAME       text|timestamp|markers|srt|vtt|json|all  (all writes every file beside the pack)
+  --format NAME       text|timestamp|markers|srt|vtt|json|all  (all writes every file beside the pack)
   --threshold FLOAT   audit probability threshold (default: the pack's own)
   --out FILE          write to FILE instead of stdout
   --abstract FILE     file containing the abstract text
   --model NAME        summarisation model that produced the abstract
   --prompt-version V  prompt version that produced the abstract
-  --rules FILE        corrections file for apply-corrections (default: dist\corrections.txt)
+  --rules FILE        corrections file for apply-corrections (default: corrections.txt beside the exe)
   --find TEXT         text to find for fix-transcript
   --replace TEXT      replacement text for fix-transcript
   --yes               apply all matches without prompting (fix-transcript)
   --case-sensitive    exact case match (fix-transcript)
   --substring 		  match inside words (default: whole-word match)
   --dry-run           list matches without prompting or writing (fix-transcript)
-  --csv FILE         triage.csv or corrections.csv worklist (review)
-  --row N            row number in --csv (review)
-  --at TIME          jump to timestamp e.g. 5m53s, 05:53, 353 (review)
-  --end TIME         audio stop time (review)
-  --seg N            jump to segment index N (review)
-  --no-audio         skip launching VLC (review)
-  --no-editor        play audio and print info only, skip editor (review)
-  --pad-before SEC   seconds before start for VLC (default 10, review)
-  --pad-after SEC    seconds after end for VLC (default 20, review)
-  --out FILE         output path (extract, audit, slim)
+  --csv FILE          triage.csv or corrections.csv worklist (review)
+  --row N             row number in --csv (review)
+  --at TIME           jump to timestamp e.g. 5m53s, 05:53, 353 (review)
+  --end TIME          audio stop time (review)
+  --seg N             jump to segment index N (review)
+  --no-audio          skip launching VLC (review)
+  --no-editor         play audio and print info only, skip editor (review)
+  --pad-before SEC    seconds before start for VLC (default 10, review)
+  --pad-after SEC     seconds after end for VLC (default 20, review)
+  --out FILE          output path (extract, audit, slim)
 `)
 }
 
@@ -91,6 +90,13 @@ func run(args []string) error {
 		return cmdReview(rest)
 	}
 
+	flags := parseFlags(rest)
+
+	// Directory-level commands do not require a positional pack path.
+	if cmd == "index" {
+		return cmdIndex(flags)
+	}
+
 	// Pull the pack path out: the first non-flag argument after the command.
 	packPath := ""
 	for _, a := range rest {
@@ -99,15 +105,12 @@ func run(args []string) error {
 			break
 		}
 	}
+	if cmd == "ungrounded" {
+		return cmdUngrounded(packPath, flags)
+	}
 	if packPath == "" {
 		usage()
 		return fmt.Errorf("%s requires a pack file", cmd)
-	}
-
-	flags := parseFlags(rest)
-
-	if cmd == "index" {
-		return cmdIndex(flags)
 	}
 
 	switch cmd {
@@ -131,8 +134,6 @@ func run(args []string) error {
 		return cmdApplyCorrections(packPath, flags)
 	case "fix-transcript":
 		return cmdFixTranscript(packPath, flags)
-	case "ungrounded":
-		return cmdUngrounded(packPath, flags)
 	case "mark-reviewed":
 		return cmdMarkReviewed(packPath)
 	case "slim":
