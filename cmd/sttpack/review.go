@@ -972,9 +972,11 @@ func launchVLC(mp3Path string, startSec, stopSec int) error {
 		return fmt.Errorf("launch VLC: %w", err)
 	}
 	if stopSec > startSec {
-		fmt.Printf("audio  : VLC playing %s -> %s\n", fmtMinSec(float64(startSec)), fmtMinSec(float64(stopSec)))
+		fmt.Printf("audio  : VLC playing %s -> %s  (%s)\n",
+			fmtMinSec(float64(startSec)), fmtMinSec(float64(stopSec)), mp3Path)
 	} else {
-		fmt.Printf("audio  : VLC playing from %s\n", fmtMinSec(float64(startSec)))
+		fmt.Printf("audio  : VLC playing from %s  (%s)\n",
+			fmtMinSec(float64(startSec)), mp3Path)
 	}
 	return nil
 }

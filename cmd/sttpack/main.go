@@ -46,6 +46,7 @@ commands:
   review-abstract       walk --dir in filename order; edit, sign off or skip each abstract
   triage-sheet          rebuild out\triage.csv from the packs in --dir (keeps decisions; freezes vanished rows)
   corrections-sheet     rebuild out\corrections.csv from the packs' correction ledgers in --dir
+  compare               compare incumbent packs (--dir) against candidates (--against); --stem opens read-only diff
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json|all  (all writes every file beside the pack)
@@ -74,6 +75,8 @@ flags:
   --pad-after SEC     seconds after end for VLC (default 20, review)
   --out FILE          output path (extract, audit, slim)
   --editor CMD        editor for review-abstract (default: gVim if installed, else Notepad)
+  --against DIR       candidate pack directory (compare)
+  --stem STEM         stem (or unique substring, e.g. ___625) to inspect side by side (compare)
 `)
 }
 
@@ -104,6 +107,9 @@ func run(args []string) error {
 	}
 	if cmd == "review-abstract" {
 		return cmdReviewAbstract(flags)
+	}
+	if cmd == "compare" {
+		return cmdCompare(flags)
 	}
 	if cmd == "triage-sheet" {
 		return cmdTriageSheet(flags)

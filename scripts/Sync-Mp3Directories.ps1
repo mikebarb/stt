@@ -166,6 +166,8 @@ param(
 
     [switch]$Hash,
 
+    [switch]$HardLink,
+
     [ValidateSet('MD5', 'SHA1', 'SHA256')]
     [string]$HashAlgorithm = 'MD5'
 )
@@ -315,7 +317,11 @@ $Structure = if ($PreserveStructure) { 'tree' }
              else { 'flat' }
 
 Write-Line 'Sync-Mp3Directories: starting'
-Write-Line ("  Mode      : {0}" -f $(if ($Copy) { 'COPY' } else { 'DRY RUN (nothing will be written)' }))
+$modeText = if ($Copy -and $HardLink) { 'HARD LINK' }
+            elseif ($Copy)            { 'COPY' }
+            elseif ($HardLink)        { 'DRY RUN (hard link; nothing will be written)' }
+            else                      { 'DRY RUN (nothing will be written)' }
+Write-Line ("  Mode      : {0}" -f $modeText)
 Write-Line ("  Key       : {0}" -f $Structure)
 Write-Line ("  Case      : {0}" -f $(if ($IgnoreCase) { 'insensitive' } else { 'sensitive' }))
 Write-Line ("  Extensions: {0}" -f ($Extension -join ', '))
@@ -643,10 +649,13 @@ if ($Copy) {
         }
 
         Write-Line ''
-        Write-Line ("Copying {0} file(s)..." -f $pending.Count)
+        Write-Line ("{0} {1} file(s)..." -f $(if ($HardLink) { 'Hard-linking' } else { 'Copying' }), $pending.Count)
 
         $n = 0
         $step = [Math]::Max(1, [int][Math]::Ceiling($pending.Count / 10))
+        $okStatus   = if ($HardLink) { 'Linked' } else { 'Copied' }
+        $failStatus = if ($HardLink) { 'LinkFailed' } else { 'CopyFailed' }
+        $opWord     = if ($HardLink) { 'link' } else { 'copy' }
 
         foreach ($row in $pending) {
             $n++
@@ -658,40 +667,43 @@ if ($Copy) {
                     New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
                 }
 
-                Copy-Item -LiteralPath $row.SourceFullPath -Destination $target -Force
+                if ($HardLink) {
+                    New-Item -ItemType HardLink -Path $target -Value $row.SourceFullPath | Out-Null
+                }
+                else {
+                    Copy-Item -LiteralPath $row.SourceFullPath -Destination $target -Force
+                }
 
-                # Verify against the source rather than trusting the copy. A
-                # short read or a locked file leaves a partial object behind,
-                # which is worse than a loud failure.
+                # Verify against the source rather than trusting the operation.
                 $copied = Get-Item -LiteralPath $target
                 $check = ''
                 if ([int64]$copied.Length -ne [int64]$row.SourceSizeBytes) {
-                    $check = "size mismatch after copy ({0} vs {1} bytes)" -f $copied.Length, $row.SourceSizeBytes
+                    $check = "size mismatch after $opWord ({0} vs {1} bytes)" -f $copied.Length, $row.SourceSizeBytes
                 }
                 elseif ($Hash) {
                     $hSrc = (Get-FileHash -LiteralPath $row.SourceFullPath -Algorithm $HashAlgorithm).Hash
                     $hDst = (Get-FileHash -LiteralPath $target -Algorithm $HashAlgorithm).Hash
-                    if ($hSrc -cne $hDst) { $check = "$HashAlgorithm mismatch after copy" }
+                    if ($hSrc -cne $hDst) { $check = "$HashAlgorithm mismatch after $opWord" }
                 }
 
                 if ($check) {
-                    $row.Status = 'CopyFailed'
+                    $row.Status = $failStatus
                     $row.Note = $check
                     $row.DestinationSizeBytes = [int64]$copied.Length
                 }
                 else {
-                    $row.Status = 'Copied'
+                    $row.Status = $okStatus
                     $row.DestinationSizeBytes = [int64]$copied.Length
-                    $row.Note = ''
+                    $row.Note = if ($HardLink) { 'hard link to master' } else { '' }
                 }
             }
             catch {
-                $row.Status = 'CopyFailed'
+                $row.Status = $failStatus
                 $row.Note = $_.Exception.Message
             }
 
             if ($n % $step -eq 0 -or $n -eq $pending.Count) {
-                Write-Line ("  {0,4}/{1}  {2}" -f $n, $pending.Count, $row.FileName)
+                Write-Line ("  {0,4}/{1}  {2}  [{3}]" -f $n, $pending.Count, $row.FileName, $row.Status)
             }
         }
     }
@@ -708,11 +720,13 @@ $statusRank = [ordered]@{
     'SkippedCollision'          = 3
     'DuplicateInDestination'    = 4
     'CopyFailed'                = 5
-    'WouldCopy'                 = 6
-    'Copied'                    = 7
-    'Deferred'                  = 8
-    'AlreadyInDestination'      = 9
-    'ExcludedByException'       = 10
+    'LinkFailed'                = 6
+    'WouldCopy'                 = 7
+    'Copied'                    = 8
+    'Linked'                    = 9
+    'Deferred'                  = 10
+    'AlreadyInDestination'      = 11
+    'ExcludedByException'       = 12
 }
 
 function Get-Rank {
@@ -737,14 +751,20 @@ if ($blank.Count -gt 0) {
 
 # --- export -------------------------------------------------------------
 
+$dstReady = Test-Path -LiteralPath $dstRoot -PathType Container
 $outDir = if ($OutputDir) { $OutputDir }
           elseif ([System.IO.Path]::IsPathRooted($OutputFile)) { [System.IO.Path]::GetDirectoryName($OutputFile) }
-          elseif ($dstExists) { $dstRoot }
+          elseif ($dstReady) { Join-Path -Path $dstRoot -ChildPath 'out' }
           else { $srcRoots[0] }
 
 if (-not (Test-Path -LiteralPath $outDir -PathType Container)) {
-    Write-Fail "output directory not found: $outDir"
-    exit 2
+    if ($dstReady -and -not $OutputDir -and -not [System.IO.Path]::IsPathRooted($OutputFile)) {
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+    }
+    else {
+        Write-Fail "output directory not found: $outDir"
+        exit 2
+    }
 }
 
 $outPath = if ([System.IO.Path]::IsPathRooted($OutputFile)) { $OutputFile }
@@ -782,38 +802,40 @@ Write-Line ("  {0,-26} {1}" -f 'Total rows', $final.Count)
 $problemStatuses = @('CaseMismatchInDestination', 'CaseMismatchInException',
                      'SkippedCollision', 'DuplicateInDestination')
 $problems = @($final | Where-Object { $problemStatuses -contains $_.Status }).Count + $stale.Count
-$failed = @($final | Where-Object { $_.Status -eq 'CopyFailed' }).Count
-$copiedNow = @($final | Where-Object { $_.Status -eq 'Copied' }).Count
-$wouldNow = @($final | Where-Object { $_.Status -eq 'WouldCopy' }).Count
+$failed    = @($final | Where-Object { $_.Status -in 'CopyFailed', 'LinkFailed' }).Count
+$copiedNow = @($final | Where-Object { $_.Status -in 'Copied', 'Linked' }).Count
+$wouldNow  = @($final | Where-Object { $_.Status -eq 'WouldCopy' }).Count
 $deferredCount = @($final | Where-Object { $_.Status -eq 'Deferred' }).Count
+$verb      = if ($HardLink) { 'linked' } else { 'copied' }
+$failNoun  = if ($HardLink) { 'link' } else { 'copy' }
 
 Write-Line ''
 if ($failed -gt 0) {
-    $msg = "DONE: {0} copy failure(s); {1} problem(s) for review" -f $failed, $problems
+    $msg = "DONE: {0} {1} failure(s); {2} problem(s) for review" -f $failed, $failNoun, $problems
     if ($deferredCount -gt 0) { $msg += ("; {0} deferred by -CopyLimit" -f $deferredCount) }
     Write-Line $msg
     exit 4
 }
 if (-not $Copy) {
     if ($wouldNow -gt 0 -or $deferredCount -gt 0) {
-        Write-Line ("DRY RUN: {0} file(s) would be copied; {1} deferred; {2} problem(s) for review" -f
-            $wouldNow, $deferredCount, $problems)
+        Write-Line ("DRY RUN: {0} file(s) would be {1}; {2} deferred; {3} problem(s) for review" -f
+            $wouldNow, $verb, $deferredCount, $problems)
         Write-Line 'Re-run with -Copy to execute.'
         exit 1
     }
-    Write-Line ("DRY RUN: nothing to copy; {0} problem(s) for review" -f $problems)
+    Write-Line ("DRY RUN: nothing to process; {0} problem(s) for review" -f $problems)
     exit $(if ($problems -gt 0) { 1 } else { 0 })
 }
 if ($problems -gt 0) {
-    $msg = "DONE: {0} file(s) copied; {1} problem(s) require a decision" -f $copiedNow, $problems
+    $msg = "DONE: {0} file(s) {1}; {2} problem(s) require a decision" -f $copiedNow, $verb, $problems
     if ($deferredCount -gt 0) { $msg += ("; {0} deferred by -CopyLimit" -f $deferredCount) }
     Write-Line $msg
     exit 1
 }
 if ($deferredCount -gt 0) {
-    Write-Line ("DONE: {0} file(s) copied; {1} deferred by -CopyLimit - re-run to continue" -f
-        $copiedNow, $deferredCount)
+    Write-Line ("DONE: {0} file(s) {1}; {2} deferred by -CopyLimit - re-run to continue" -f
+        $copiedNow, $verb, $deferredCount)
     exit 1
 }
-Write-Line ("DONE: destination is up to date ({0} file(s) copied)" -f $copiedNow)
+Write-Line ("DONE: destination is up to date ({0} file(s) {1})" -f $copiedNow, $verb)
 exit 0
