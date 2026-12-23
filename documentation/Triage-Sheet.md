@@ -1,6 +1,6 @@
 # `triage.csv` — Field Reference and Decision Guide
 
-**What it is.** `triage.csv`, written into the audio directory by `scripts\build-triage.ps1`,
+**What it is.** `triage.csv`, written into the audio directory by `sttpack triage-sheet --dir <dir>`,
 is the worklist for reviewing detected problem regions (repetition loops, music,
 off-microphone passages) and the record of what was decided about each one. It is
 rebuilt from the code packs (`<stem>.stt.json`) every time you run the script;
@@ -10,12 +10,12 @@ forward across rebuilds.
 **Two parts of the file.**
 
 - **Active rows** — numbered `1..N` in the `row` column, sorted by priority. These
-  are the rows `review-span.ps1 -Row N` selects.
+  are the rows `sttpack review --csv out\triage.csv --row N` selects.
 - **Frozen rows** — appended after the active rows. They are history: a span that
   no longer exists (`resolved`) or whose pack has left the directory (`removed`).
   They keep the values they had when frozen.
 
-**Safe editing.** Close the file in Excel before re-running `build-triage.ps1` (an
+**Safe editing.** Close the file in Excel before re-running `sttpack triage-sheet --dir <dir>` (an
 open file blocks the export loudly). Each rebuild writes a timestamped copy to
 `triage-backups\triage-yyyymmdd-hhmmss.csv`, so no earlier version is overwritten.
 Only `decision`, `note` and `status` are carried forward; do not rename them, and
@@ -29,7 +29,7 @@ do not expect extra columns you add in Excel to survive a rebuild.
 
 | Column | Extracted from | Technical meaning | Meaning for the administrator |
 |---|---|---|---|
-| `row` | Assigned by `build-triage.ps1` | 1-based position of an active row in the sorted worklist. Blank on frozen rows. | The number to type in `review-span.ps1 -Row N`. Use this, not the spreadsheet's own row number, which is offset by the header. |
+| `row` | Assigned by `sttpack triage-sheet --dir <dir>` | 1-based position of an active row in the sorted worklist. Blank on frozen rows. | The number to type in `sttpack review --csv out\triage.csv --row N`. Use this, not the spreadsheet's own row number, which is offset by the header. |
 | `pack` | `source.file`, with the `.mp3` extension removed | The audio stem. Also the name of the pack file (`<pack>.stt.json`) and of the MP3 (`<pack>.mp3`). | The lecture's name. |
 | `span` | 1-based ordinal of the entry in `loop.spans[]` | Which detected region within this lecture (first, second, …). | "Which region of the lecture". A row is identified by `pack` + `span`. |
 | `start_s` | `loop.spans[i].start` | Start of the region, seconds from the start of the recording. | Where the problem begins in the recording. |
@@ -91,8 +91,8 @@ do not expect extra columns you add in Excel to survive a rebuild.
 | From | To | When | Who |
 |---|---|---|---|
 | blank | `accepted` | You have reviewed the region and keep it | You, in Excel |
-| blank or `accepted` | `resolved` | The pack is present but this span no longer exists (rerun cleared it) | `build-triage.ps1` |
-| blank or `accepted` | `removed` | The pack is no longer in the directory | `build-triage.ps1` |
+| blank or `accepted` | `resolved` | The pack is present but this span no longer exists (rerun cleared it) | `sttpack triage-sheet --dir <dir>` |
+| blank or `accepted` | `removed` | The pack is no longer in the directory | `sttpack triage-sheet --dir <dir>` |
 | frozen | — | Never changed; the row stays in the frozen tail with its original values | — |
 
 If a span later reappears in a restored pack, it comes back as an active row:
@@ -105,9 +105,9 @@ what you thought last time.
 
 | # | Decision | Columns that inform it | Administration process triggered | Tools / scripts / programs |
 |---|---|---|---|---|
-| 1 | **Which region to review next** | `status`, `flagged`, `pack_density`, `density`, `trigger`, `wpm`, `row` | Open the sheet, filter to `status` blank, take the top active row (flagged lectures first, then the highest density). Note its `row` number. | `build-triage.ps1` (writes and sorts the sheet); Excel filter; `row` used by the next step. |
-| 2 | **Review the region against the audio** | `pack`, `span`, `start_s`, `end_s`, `audio`, `vlc`, `vim_search`, `row` | Run `review-span.ps1 -Row N`: it regenerates the markers file if missing or stale, opens Vim at the right `(hh:mm)` line, and starts VLC at the padded start of the region. If `audio` is `absent`, VLC is skipped with a warning. | `scripts\review-span.ps1`; `dist\sttpack.exe extract --format markers`; gVim; VLC. |
-| 3 | **Re-transcribe the region (`rerun`)** | `trigger` = `unknown`, `wpm` 50–90, `density` high, `dur_s`, `flagged`, `context` = `true` | Listen to the region. If it is not recoverable speech, record `decision = rerun` and a `note`. Copy the MP3 to `batch_rerun`, run the batch there with `-NoContext -Force`, compare the two transcripts for the flagged window, promote the pack if the rerun is better. Re-run `build-triage.ps1` — the row becomes `status = resolved` with `now_spans` and `now_density`. | File copy; `scripts\run-batch.ps1 -Dir batch_rerun -NoContext -Force`; markers comparison or `build-triage.ps1` against `batch_rerun`; `scripts\verify-all.ps1`; `dist\sttpack.exe verify`. |
+| 1 | **Which region to review next** | `status`, `flagged`, `pack_density`, `density`, `trigger`, `wpm`, `row` | Open the sheet, filter to `status` blank, take the top active row (flagged lectures first, then the highest density). Note its `row` number. | `sttpack triage-sheet --dir <dir>` (writes and sorts the sheet); Excel filter; `row` used by the next step. |
+| 2 | **Review the region against the audio** | `pack`, `span`, `start_s`, `end_s`, `audio`, `vlc`, `vim_search`, `row` | Run `sttpack review --csv out\triage.csv --row N`: it regenerates the markers file if missing or stale, opens Vim at the right `(hh:mm)` line, and starts VLC at the padded start of the region. If `audio` is `absent`, VLC is skipped with a warning. | `scripts\review-span.ps1`; `dist\sttpack.exe extract --format markers`; gVim; VLC. |
+| 3 | **Re-transcribe the region (`rerun`)** | `trigger` = `unknown`, `wpm` 50–90, `density` high, `dur_s`, `flagged`, `context` = `true` | Listen to the region. If it is not recoverable speech, record `decision = rerun` and a `note`. Copy the MP3 to `batch_rerun`, run the batch there with `-NoContext -Force`, sttpack compare --dir batch_run --against batch_rerun + --stem. Re-run `sttpack triage-sheet --dir <dir>` — the row becomes `status = resolved` with `now_spans` and `now_density`. | File copy; `scripts\run-retranscribe.ps1`; markers comparison or `sttpack triage-sheet --dir <dir>` against `batch_rerun`; `scripts\verify-all.ps1`; `dist\sttpack.exe verify`. |
 | 4 | **Keep because it is music** | `trigger` = `music`, `wpm` low, `density`, `note` | Listen to confirm it is a song or instrumental passage. Record `decision = keep-music` and a `note`; set `status = accepted`. No transcription change. The summariser already excludes music spans from the abstract. | Excel edit; no script. Exclusion applied automatically by `summarise.exe` (`internal\summary` Clean). |
 | 5 | **Keep because it is competing voices / off-microphone** | `trigger` = `unknown`, `wpm` high (roughly 200+), `density`, `audio`, `dur_s` | Listen to confirm it is audience discussion or off-mic talking, not a decoder loop. Record `decision = keep-offmic` and a `note`; set `status = accepted`. | `review-span.ps1` for the listen; Excel edit. |
 | 6 | **Accept the transcript unchanged** | The reviewed region; `note` | When the text reads correctly, set `status = accepted`. Put a short reason in `note` where useful. | Excel edit. |
@@ -137,8 +137,8 @@ what you thought last time.
 ### The order the process runs in
 
 1. Transcribe → the packs exist, nothing in the sheet yet. `flagged` tells you who needs attention.
-2. `build-triage.ps1` → the sheet, active rows numbered `1..N`.
-3. For each active row: `review-span.ps1 -Row N` → listen and read.
+2. `sttpack triage-sheet --dir <dir>` → the sheet, active rows numbered `1..N`.
+3. For each active row: `sttpack review --csv out\triage.csv --row N` → listen and read.
 4. Record `decision`, `note`; set `status = accepted` — or take a `rerun` path (copy to `batch_rerun`, run `-NoContext -Force`, compare, promote).
-5. `build-triage.ps1` again → decisions carried forward; cleared spans move to `resolved` with `now_spans`/`now_density`; packs that left → `removed`.
+5. `sttpack triage-sheet --dir <dir>` again → decisions carried forward; cleared spans move to `resolved` with `now_spans`/`now_density`; packs that left → `removed`.
 6. When no active rows remain: close transcription, run abstracts, verify, finalise.

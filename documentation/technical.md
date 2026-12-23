@@ -1,99 +1,96 @@
 # L'Abri STT — Technical Reference
 
+*Issue of 23 December 2026. Covers the Step 5 toolchain: hard links, `run-retranscribe.ps1`, `sttpack compare`, the review-abstract pass, the regeneration queue, and the offline summariser.*
+
+---
+
 ## 1. Purpose
 
-A fully local, zero-cloud speech-to-text and summarisation pipeline for long-form lecture recordings (45–210 minute MP3s), targeting Windows PCs.
+A fully local speech-to-text and summarisation pipeline for the L'Abri Ideas Library: ~2,400 MP3 lectures, each transcribed to a JSON **pack**, reviewed and corrected, summarised to an abstract, and from there projected for the web catalogue. Nothing leaves the machine; no cloud service is ever contacted.
 
-| Phase | Deliverable | Status |
+Three executables, one source of truth:
+
+| Binary | Source | Role |
 |---|---|---|
-| **1. CPU Transcriber & Pack Tooling** | Standalone Go + CGo binaries (`transcriber.exe`, `sttpack.exe`), `stt-pack/1` archive format, batch runner, loop/music detection, corrections engine | **Complete & validated on 111 lectures** |
-| **2. GPU Transcriber** | NVIDIA transcription pipeline emitting an identical `stt-pack/1` schema | Planned |
-| **3. Local Summariser** | Local LLM (`llama-server`) generating catalogue abstracts into the packs | **Complete — `abstract-v9` on 111 lectures** |
+| `transcriber.exe` | `cmd\transcriber`, `internal\whisper`, `internal\audio`, `internal\corrections`, `internal\pack` | audio → pack (whisper.cpp via CGo, miniaudio decode) |
+| `sttpack.exe` | `cmd\sttpack`, `internal\pack`, `internal\format`, `internal\corrections`, `internal\summary` | administration: review, correct, verify, compare, project |
+| `summarise.exe` | `cmd\summarise`, `internal\summary` | pack → abstract via a local llama.cpp server |
 
-Privacy is a design constraint, not an accident: no lecture text ever leaves the machine. The LLM server binds to loopback, and a non-loopback endpoint requires an explicit `-allow-remote` flag.
+The **pack** (`stt-pack/1`) is the unit of work and the only authoritative artefact. Formatted transcripts, audits, worklists, slim projections and abstracts are derived from it or attached to it.
 
 ---
 
 ## 2. Repository Layout
 
 ```text
-stt/
-├── cmd/
-│   ├── transcriber/        # Transcription CLI (single file & batch), pack builder
-│   ├── sttpack/            # Pack admin: info, verify, recheck, summary, set-summary,
-│   │                       #   fix-abstract, apply-corrections, fix-transcript
-│   └── summarise/          # Phase 3: writes abstracts into packs via a local LLM
-├── internal/
-│   ├── audio/              # Go UTF-16 file read + C++ in-memory miniaudio decode bridge
-│   ├── audiohash/          # Frame-level MD5 of the audio (ID3 ignored)
-│   ├── corrections/        # Shared phrase/regex correction engine (pure Go)
-│   ├── format/             # Renderers: txt, timestamp, markers, srt, vtt, json + audit
-│   ├── pack/               # stt-pack/1 schema, atomic I/O, verify, loop detection,
-│   │                       #   RefreshTranscript, summary staleness
-│   ├── summary/            # Span excision, chunking, prompts, llama.cpp client, map-reduce
-│   └── whisper/            # CGo wrapper over whisper.cpp static libraries
-├── third_party/whisper.cpp/  # Submodule pinned at 8bf716f9 (v1.9.6 / ggml 1.0.0)
-├── scripts/
-│   ├── run-batch.ps1       # Production batch launcher (-Force, -NoContext)
-│   ├── start-llm.ps1       # Starts llama-server for the summariser
-│   ├── summarise-one.ps1   # Safe single-pack invocation
-│   ├── classify.ps1        # Genre classification against a fixed taxonomy
-│   ├── extract-keywords.ps1# Free keyword extraction from stored abstracts
-│   ├── list-drive.ps1      # Drive folder listing via rclone
-│   ├── dumpwav/, mp3info/, loops.py, wer.py
-├── data/                   # genres.txt, keywords.txt, genre-truth.csv
-├── docs/                   # This document and the User Guide
-├── models/                 # GGML models (gitignored)
-└── dist/                   # Built binaries + corrections.txt (gitignored)
+C:\Users\Barbara\docker\stt\
+  cmd\
+    transcriber\      main.go, batch.go, packbuild.go, correct.go
+    sttpack\          main.go, transcript.go, ground.go, rec.go, sheet_*.go, index.go,
+                      review.go, review_abstract.go, compare.go
+    summarise\        main.go
+  internal\
+    audio\            load.go, stt_audio.cpp            (miniaudio decode, UTF-8-safe)
+    whisper\          whisper.go, stt_whisper.c, stt_whisper.h
+    corrections\      corrections.go (+ tests)          (rule engine, shared by both binaries)
+    format\           format.go                         (six transcript renderings)
+    pack\             pack.go, loops.go, state.go, pack_test.go, loop_test.go, state_test.go
+    summary\          summarise.go, client.go, prompt.go, clean.go, ground.go, ground_test.go
+  scripts\
+    run-transcribe.ps1, run-summarise.ps1, start-llm.ps1, verify-all.ps1,
+    Sync-Mp3Directories.ps1, Convert-CopiesToHardLinks.ps1, run-retranscribe.ps1,
+    build-all.ps1, loops.py, wer.py, extract-keywords.ps1, archive\
+  dist\corrections.txt          (rule file source of truth; copied to runtime as corrections.txt)
+  models\ggml-small.en-q5_1.bin
+  documentation\
+  third_party\whisper.cpp\      submodule, pinned 8bf716f
 ```
+
+Runtime folder (separate, `C:\Users\Barbara\labri_audio_files\stt\`): the three `.exe`s, the operational scripts, `corrections.txt`, `models\`, and the four data folders `batch_run\`, `batch_rerun\`, `batch_transcribed\`, `finalised\`. Each data folder keeps only `*.mp3` and `*.stt.json` at its root; shared artefacts go in `out\` (log, index, sheets, queue, sync reports).
+
+`scripts\build-all.ps1` builds all three binaries into the runtime folder and refreshes scripts; it never touches data folders, `corrections.txt` or `models\`.
 
 ---
 
 ## 3. Toolchain & Build
 
-**Verified environment (Windows 10 x64)**
+Go 1.26.3 windows/amd64, CGO_ENABLED=1, GCC 16.2.0 from w64devkit (`C:\Tools\w64devkit\bin`, x86_64-w64-mingw32), CMake 4.4.4, Ninja, Git 2.55. The Go binaries link only `ADVAPI32.dll`, `KERNEL32.dll`, `msvcrt.dll` — no MinGW DLLs, no `-extldflags=-static` needed.
 
-- Go 1.26.3 (`windows/amd64`), `CGO_ENABLED=1`, `GO111MODULE=on`
-- w64devkit x64 at `C:\Tools\w64devkit\bin` — GCC/G++ 16.2.0 (`x86_64-w64-mingw32`)
-- CMake 4.4.4, Ninja 1.13.2
-
-```powershell
-go env -w CC="C:\Tools\w64devkit\bin\gcc.exe"
-go env -w CXX="C:\Tools\w64devkit\bin\g++.exe"
-go env -w GO111MODULE=on
-```
+Always build with `-ldflags "-s -w"`: it strips DWARF/symbols (Kaspersky false positive on GCC 8.3 output was content-based, tracked by DWARF; stripped builds run) and shrinks the binary.
 
 ### whisper.cpp static libraries
 
-```powershell
-cmake -S third_party\whisper.cpp -B third_party\whisper.cpp\build `
-  -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_C_COMPILER="C:\Tools\w64devkit\bin\gcc.exe" `
-  -DCMAKE_CXX_COMPILER="C:\Tools\w64devkit\bin\g++.exe" `
-  -DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON `
-  -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF `
-  -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON `
-  -DGGML_CPU_REPACK=OFF `
-  -DGGML_NATIVE=OFF
+CMake flags:
+
+```text
+-DCMAKE_BUILD_TYPE=Release
+-DCMAKE_C_COMPILER/CXX = w64devkit gcc/g++
+-DWHISPER_BUILD_IS_DEV=OFF -DWHISPER_BUILD_EXAMPLES=ON
+-DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+-DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON
+-DGGML_NATIVE=OFF (release; ON for development max performance)
+-DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+-DGGML_CPU_REPACK=OFF      (GCC 16 const-correctness error in repack.cpp)
 ```
 
-- `GGML_CPU_REPACK=OFF` is **required** — GCC 16.2 hits a const-correctness error in `repack.cpp`.
-- `WHISPER_BUILD_EXAMPLES=ON` is **required** — `libcommon.a` provides `read_audio_data`.
-- `GGML_NATIVE=OFF` for portable release builds; `ON` for a single-machine dev build.
-- Produces static archives only. No DLLs.
+Archives produced: `libwhisper.a`, `ggml.a`, `ggml-base.a`, `ggml-cpu.a`, `libparakeet.a`, `libcommon.a` (example-only — exception engine, `read_audio_data`; linked by `internal\audio`). No DLLs.
+
+IMPORTANT: sources stay in `third_party\whisper.cpp`; never copy `.c/.cc/.cpp/.h` into a Go package (CGo would compile them into the package → `multiple definition of main`).
 
 ### Go binaries
 
 ```powershell
-go test ./internal/... -v
+go test ./internal/... ./cmd/...
 go build -ldflags "-s -w" -o dist\transcriber.exe .\cmd\transcriber
-go build -o dist\sttpack.exe .\cmd\sttpack
-go build -o dist\summarise.exe .\cmd\summarise
+go build -ldflags "-s -w" -o dist\sttpack.exe     .\cmd\sttpack
+go build -ldflags "-s -w" -o dist\summarise.exe   .\cmd\summarise
 ```
 
-`-ldflags "-s -w"` strips DWARF/symbols: smaller binary, and it avoids antivirus false positives (Kaspersky flagged unstripped CGo output as `Trojan-PSW.Win32.Convagent.gen`).
+`build-all.ps1` does the same into the runtime folder. `sttpack.exe` and `summarise.exe` must be built from the same tree: the review-abstract preview and the summariser must share one exclusion rule.
 
-`transcriber.exe` imports only `ADVAPI32.dll`, `KERNEL32.dll`, `msvcrt.dll`. No Python, no ffmpeg, no MinGW runtime DLLs.
+Commands are dispatched in `cmd\sttpack\main.go`: `run()` parses flags (`--name value` or `--name=value`), then a `switch cmd` over subcommands; `usage()` lists them. New subcommands: dispatch in `run()`, usage lines in `usage()`, implementation in a new `cmd\sttpack\<name>.go`.
+
+CGo notes: `internal\audio\load.go` has `#cgo CXXFLAGS: -I${SRCDIR}/../../third_party/whisper.cpp/examples -std=c++17` and `LDFLAGS: -L…/build/examples -lcommon`, with `stt_audio.cpp` wrapping `::read_audio_data`. `internal\whisper\whisper.go` links `-lwhisper -lggml -lggml-base -lggml-cpu` (see its `#cgo` block) and uses `stt_whisper.c` (C) as the C-visible shim. gopls can cache stale CGo info; fix with Developer: Reload Window.
 
 ---
 
@@ -101,88 +98,129 @@ go build -o dist\summarise.exe .\cmd\summarise
 
 ### 4.1 Unicode-safe in-memory decode
 
-MinGW's `fopen`/`std::ifstream` interpret `const char*` using the Windows ANSI codepage, so non-ASCII paths fail. The pipeline avoids this entirely:
-
-1. `audio.Load(path)` reads bytes via Go's `os.ReadFile` (native `CreateFileW`, UTF-16).
-2. `internal/audio/stt_audio.cpp` passes the buffer to `read_audio_data(const char*, size_t, ...)`.
-3. miniaudio detects the format from the bytes, decodes and resamples to **16 kHz mono float32**.
-
-This replaced a `go-mp3` path that silently distorted audio (peak pinned at exactly 1.0000, RMS −20.8 dBFS, speech unintelligible) and produced false repetition loops. The decoder, not the model, was the original problem.
+MinGW's `fopen`/miniaudio mishandles non-ASCII UTF-8 paths on Windows. `internal\audio` therefore reads the file with Go's `os.ReadFile` (native UTF-16) and passes the bytes to the in-memory `read_audio_data(const char*, size_t, ...)` overload via `stt_read_audio_mem`. `read_audio_data` decodes and resamples to 16 kHz mono (`COMMON_SAMPLE_RATE`), returning `[]float32`. MP3 filenames are never renamed (R2 keys depend on exact names).
 
 ### 4.2 Inference
 
-- Beam search: `WHISPER_SAMPLING_BEAM_SEARCH`, `beam_size = 5`, `best_of = 5`.
-- Rolling context on by default; `-no-context` disables it.
-- Token probabilities retained for mean/min confidence and the low-confidence audit sidecar.
+`internal\whisper` CGo wrapper: `Options{Threads, UseGPU, Quiet}`, `New(modelPath, opts)`; `stt_whisper.c` sets `WHISPER_SAMPLING_BEAM_SEARCH` with `p.beam_search.beam_size = 5`, `p.beam_search.best_of = 5` (inside the `beam_search` union member, not top-level), `language "en"`, print flags false, `single_segment=false`. `stt_silence_logs()` calls `whisper_log_set(ignore, NULL)`. A repetition-loop detector (see §6) flags damaged transcripts; `-no-context` re-runs decode windows independently (`condition_on_previous_text=false`).
 
-### 4.3 Corrections engine (`internal/corrections`)
+### 4.3 Corrections engine (`internal\corrections`)
 
-One engine, shared by `transcriber.exe` and `sttpack.exe`. Rule file format (`dist/corrections.txt`):
+One engine, shared by `transcriber.exe` (live during transcription) and `sttpack apply-corrections` (retro). Rule file `corrections.txt`, one rule per line:
 
 ```text
 # literal rule: whole-word match, case adapted to the source
-sensorous => censorious
-5th Jubilee => Fisk Jubilee
-
+Sura => Surat
 # regex rule: Go regexp, matched case-insensitively, $1 group expansion
-regex: (contracts? and )lessons\b => ${1}lessens
+(\w+) Sole => $1 Sölle
 ```
 
-Rules apply in file order, once each, so later rules see earlier output. The file's SHA-256 is recorded in every pack that used it.
+Parsing: `From`, `To` (regex if `From` compiles with metacharacters, else literal); a `#` starts a comment; blank lines ignored. Literal rules are anchored with ASCII word boundaries adaptively (Go's `\b` is ASCII-only — a rule ending in an accented rune must not rely on `\b`, so the engine builds custom ASCII-word-boundary anchors around the pattern and treats `IsASCIIWordByte` for the adjacent runes). Regex rules compile case-insensitively and expand `$1` groups. Missing rule files are not fatal (optional `corrections.txt`).
+
+Every application is audited: `CorrectionApplied{SegmentIndex, From, To, Rule, When}` recorded in the pack's `corrections.applied`; `fix-transcript` writes provenance `manual:` and does not record a rule.
+
+Tests: `TestLoadAndApplyPackSegments`, `TestMissingOptionalFile`, `TestRuleEndingInAccentedLetterMatches`.
+
+The file lives in the repo at `dist\corrections.txt` (source of truth, ~47 rules) and is copied to the runtime folder as `corrections.txt`.
 
 ---
 
 ## 5. Batch Execution
 
-- **Discovery & resume:** skips any MP3 whose expected outputs and pack are complete, unless `-force`.
-- **Atomic writes:** every artefact written via temp-file + rename.
-- **Graceful interrupt:** `-on-interrupt finish` completes the active lecture, writes all artefacts, then exits.
-- **Diagnostics:** timestamped log plus a JSONL stats file appended per lecture.
+`transcriber.exe -dir DIR` walks `DIR` for audio files, skips those with a pack unless `-force`, logs to `<DIR>\out\transcribe-yyyymmdd-hhmmss.log`, and writes `<stem>.stt.json` beside each audio file (`-pack auto|NAME`). Flags: `-m model -model`, `-dir`, `-t threads`, `-all` (write the six formats as well), `-force`, `-no-context`, `-audit 0.2`, `-corrections FILE`, `-on-interrupt finish`, `-quiet`.
+
+`-on-interrupt finish`: Ctrl+C lets the current file complete and be written, then exits — the property that makes the overnight batch safe.
+
+`run-transcribe.ps1` wraps the CLI (validates `-Dir` / model / binary, never passes an empty `-Dir`, rebuilds `out\transcripts.index.jsonl` after the run). `run-retranscribe.ps1` is the `-no-context` variant for `batch_rerun` (requires an MP3 in the folder; refuses empty/missing dirs; default model `models\ggml-small.en-q5_1.bin`; `-Force`, `-All`).
+
+`transcriber` and `llama-server` must not run together (both want 6 cores; ~2.7× vs ~1× realtime).
+
+Concurrency is fixed at the wrapper level: 6 threads (`-t 6`). OpenMP from ggml is engaged (10 threads configured; `n_threads` set by the wrapper).
 
 ---
 
 ## 6. Pack Format (`stt-pack/1`)
 
-One file per lecture: `<stem>_<model-tag>.stt.json`.
+```json
+{
+  "schema": "stt-pack/1",
+  "created_utc": "2026-11-26T21:49:14Z",
+  "updated_utc": "20261222T101500",
+  "source": {"file": "…mp3", "audio_hash": "…", "duration_seconds": 4933.9},
+  "model": {"name": "small.en-q5_1", …},
+  "run": {"started_utc": "…", "finished_utc": "…", "wall_seconds": 0,
+          "condition_on_previous_text": true, "truncated": false, …},
+  "transcript": {"text": "…", "text_sha256": "…", "segments": [
+      {"start": 0.0, "end": 11.0, "text": "…", "tokens": [{"p": 0.93, …}]}
+  ]},
+  "statistics": {"words": 9530, "wpm": 105, "mean_token_confidence": 0.929,
+                 "loop_density": 0.002, "repetition_seconds": 110.56, …},
+  "loop": {"density": 0.002, "flagged": false, "spans": [
+      {"start": 1866.0, "end": 2016.0, "trigger": "music", "flagged": false}],
+      "included": [{"start": …, "end": …, "source": "manual"}],
+      "manual_excluded": [{"start": …, "end": …, "marker": "M"}]},
+  "summary": {"abstract": "…", "model": "qwen2.5-3b-instruct",
+              "prompt_version": "abstract-v9@3500",
+              "source_text_sha256": "…", "reviewed": true, "reviewed_utc": "…",
+              "ungrounded_terms": ["…"]},
+  "corrections": {"applied": [{"segment": 3, "from": "Sura", "to": "Surat",
+                               "rule": "manual:", "when_utc": "…"}]}
+}
+```
 
-| Section | Contents |
-|---|---|
-| `schema` | `"stt-pack/1"` |
-| `created_utc` | Immutable RFC3339 UTC of first transcription |
-| `updated_utc` | 14-digit UTC `yyyymmddhhmmss`; advanced automatically by every `WriteAtomic` |
-| `tool` / `model` / `run` | Tool version, GGML model identity, timings, threads, sampling, context flag |
-| `source` | MP3 filename, frame-level MD5 `audio_hash`, size, duration |
-| `corrections` | Rules file path + SHA-256, and every replacement with its segment index |
-| `statistics` | Words, characters, segments, tokens, WPM, seg/min, mean/min token confidence, low-confidence count, `loop_density`, `repetition_seconds` |
-| `audit` | Low-confidence tokens below threshold (default 0.2) |
-| `loop` | Repetition and music span analysis (§7) |
-| `transcript` | Prose `text`, `text_sha256`, timestamped `segments`, per-token probabilities |
-| `summary` | Phase 3 abstract + provenance (§8) |
+Schema notes:
+
+- `created_utc` is RFC 3339 and immutable (provenance). `updated_utc` is `yyyymmddhhmmss` (layout `20060102150405`), stamped automatically inside `pack.WriteAtomic` on **every** tool write; commands never set it by hand.
+- `source.audio_hash` — SHA-256 of the audio bytes (duplicate detection: `___50`/`___51`, `___59`/`___61`, `___100`/`___101` are duplicate pairs).
+- Tokens carry per-token probability `p`; `mean_token_confidence` is the weighted mean. `statistics.repetition_seconds` (was `looped_seconds`) is populated for non-looping files with music spans too.
+- `loop.spans` stores regions whether or not the transcript is flagged: `flagged` (on the region) distinguishes a region from a "transcript is looping" verdict. `Flagged` on the whole `Loop`, `IsLoop()` reads it. Spans are persisted even when not flagged so the summariser can exclude lyrics.
+- `loop.included` / `loop.manual_excluded`: recorded by `sttpack review` when a person deletes or adds an exclusion marker. They survive later text edits via `recheck` and the loop detector re-run.
+- `summary.source_text_sha256` — the transcript hash the abstract was written against; **staleness** is `source_text_sha256 != transcript.text_sha256`.
+- `summary.reviewed` / `reviewed_utc` — human sign-off. `IsReviewed()` on the pack. `mark-reviewed` and `fix-abstract` set it and re-sync `source_text_sha256`.
+- Verdict terms: a span with low wpm and `trigger` unknown may be an unrecoverable off-mic region; a `trigger=music` span with low wpm is music and should not be read as a loop.
 
 ### Integrity rules
 
-- `transcript.text` must equal the text rendered from `transcript.segments` — `sttpack verify` enforces this across all six output formats.
-- Packs are **never hand-edited.** All mutation goes through `transcriber`, `sttpack` or `summarise`, so `updated_utc`, `text_sha256` and statistics stay consistent.
-- `summary.source_text_sha256` links an abstract to the exact transcript it was written from. `Pack.IsSummaryStale()` compares it against `transcript.text_sha256`; a transcript edit flips the flag automatically.
+`sttpack verify <pack>` re-renders every format and compares against the stored text form: the text is linked to segments, `text_sha256` matches the rebuilt `Transcript.Text`; every format is byte-identical to a fresh render; the rendered format outputs regenerated deterministically. Derived files (`.txt`, `.timestamp.txt`, `.markers.txt`, `.srt`, `.vtt`, `.json`, `.audit.txt`, `.stats.json`, `.slim.json`) are never authoritative. `triage.csv` and `corrections.csv` are **working records**, not reports: they carry administrator decisions and notes and are regenerated around them, never from scratch.
 
 ### `Pack.RefreshTranscript`
 
-Rebuilds every transcript-derived field after an edit: `Transcript.Text` (via `RenderSegments`, byte-identical to what `verify` expects), `TextSHA256`, word/character/WPM counts, loop analysis, and `Corrections.Applied`. Acoustic fields (`tokens`, confidences, audit) are left untouched as the raw Whisper record. The attached summary is **not** modified — it goes stale by design.
+The single mutation point for transcript text. Given a pack and a list of applied corrections (or edits), it rebuilds `Transcript.Text` from the segments (joining with newline/spacing rules), recomputes `text_sha256`, the `statistics` (words, characters, tokens, mean confidence) and re-runs the loop detector, preserving `loop.included` / `loop.manual_excluded`. Every edit path (`apply-corrections`, `fix-transcript`, `review-abstract` transcript edits) ends here, then `WriteAtomic` and `verify`. The summary is not touched in a way that clears `reviewed`; instead staleness (hash mismatch) is what the summariser reads.
+
+### Summary state (`pack.SummaryState`)
+
+```go
+SummaryMissing, SummaryFresh, SummaryStale, SummaryReviewed
+```
+
+`SummaryState()` (pack.go:442) computes: missing if `Summary == nil`; reviewed if `IsReviewed() && stale`; stale if `source_text_sha256 != transcript.text_sha256`; fresh otherwise. `summarise.exe` consults it: `reviewed` and not `-regenerate-reviewed` and not queued → skip with a warning; `stale` or `upgrade` → regenerate; `fresh` → skip.
+
+### `sttpack compare` — advisory verdict rules (`cmd\sttpack\compare.go`)
+
+Compares incumbent packs (`--dir`) against candidate packs (`--against`), both by stem. `compareVerdict(inc, cand)` classifies:
+
+| Verdict | Condition (first match) |
+|---|---|
+| `identical` | same words, spans, |density| < 0.0005 and |conf| < 0.0005 |
+| `promote?` | candidate density < incumbent − 0.005 and candidate conf ≥ incumbent − 0.015 |
+| `promote?` | candidate spans < incumbent spans and candidate density ≤ incumbent + 0.005 and conf ≥ incumbent − 0.015 |
+| `promote?` | |density change| ≤ 0.005 and candidate conf ≥ incumbent + 0.02 |
+| otherwise | `no gain` |
+
+`pending` = MP3 present in candidate, no pack yet; `no incumbent` = candidate pack has no match in `--dir`. Incumbent warnings: `incumbent reviewed` (promoting discards the reviewed abstract), `incumbent tuned (N incl, M excl)`. Sorting: promote? first, then density delta desc. `--stem` is read-only: VLC on the candidate folder's MP3 (falling back to incumbent), window = union of incumbent and candidate spans ± (10 s before, 20 s after), gVim `-O` incumbent left / candidate right with `diffthis`, `readonly nomodifiable`, `[mm:ss]` prefixes and `-M`/`-L`/`-!` markers. Promotion is manual (printed `Copy-Item` + `verify` + `index`).
 
 ---
 
 ## 7. Repetition & Music Span Detection
 
-Whisper's rolling context can lock into a repetition loop while reporting normal confidence (0.93+). Confidence alone cannot detect loops.
+`internal\pack\loops.go`: `DetectLoops(segs, words)` quantised into 100-word windows; a window is a repetition candidate when the fraction of n-grams seen before exceeds a threshold; windows merge into spans. Density = repeated-word fraction, capped at 1.0 (overall and per-window; overlapping n-grams used to exceed 1.0 — e.g. 1.4 on `___64`). `flagged` = density > threshold (currently ~0.05 is the practical warning level; see `loop.flagged`).
 
-1. Normalise words — lowercase, strip punctuation and `♪`, keep internal apostrophes.
-2. **Global 10-gram count** → `count`, `density` (capped at 1.0), `first_seconds`, `last_seconds`.
-3. **Sliding window** — 200-word windows stepped by 100 words — locates localised repetition. Adjacent flagged windows merge into `spans` with `start`, `end`, `phrase`, `density` (≤ 1.0), `words_per_minute`, `trigger` (`music`, `laughter`, `unknown`).
-4. Two distinct signals:
-   - `loop.flagged == true` — the whole transcript exceeded the threshold. The batch runner prints a warning recommending `-no-context`.
-   - `loop.flagged == false` with spans — a clean transcript containing localised repetition (songs, choral excerpts). Spans persist so the summariser can exclude lyrics.
-
-Density can exceed 1.0 from overlapping n-grams and is capped at 1.0 both overall and per window.
+- Trigger hints: `music`/`laughter` come from brackets `[Music]`/`[Laughter]`/`♪` in the text; `unknown` otherwise. The Go detector and `scripts\loops.py` must strip the same bracketed markers, or the two report different densities (apostrophe handling: Go keeps apostrophes; `loops.py` historically stripped them — align if a discrepancy shows).
+- `last_seconds` bug fixed: the detector used to `break` after the first match (gave 8867.8 instead of 10237.8 s). It now scans all windows tracking `seenFirst`.
+- `LoopSpan.Flagged` false means "region detected, transcript not looping" (e.g. music spans, `___28`, `___109`). `IsLoop()` reads `Flagged`, not span count.
+- `loop.included` / `loop.manual_excluded` written by `review` (see §9) let a human re-include a detected span or exclude a line the detector missed; these lists are authoritative over the detector for the summariser's exclusion rule, which is exactly the `-M`/`-L`/`-!` markers.
+- Empirical density after `-no-context` re-runs: `___0` 0.194 → 0, spans → none; `___146` 0.428 → 0.014. Density is the primary quality signal: "density first, transcript second, abstract third, sign-off last".
+- Tests: `TestDetectLoopsLocalised` (400-word loop inside 15,400 words of clean speech); pack loop tests all pass.
 
 ---
 
@@ -190,124 +228,100 @@ Density can exceed 1.0 from overlapping n-grams and is capped at 1.0 both overal
 
 ### 8.1 Runtime
 
-`llama-server` (llama.cpp), bound to `127.0.0.1`, serving a GGUF model over an OpenAI-compatible API. No telemetry, no cloud, no model updates — the weights are bit-identical before and after every run.
+`llama-server` on `http://127.0.0.1:18432` (started by `scripts\start-llm.ps1`), default model `qwen2.5-3b-instruct` (GGUF, Q4_K_M), 7B available via `-Model "C:\models\Qwen2.5-7B-Instruct-Q4_K_M.gguf"` (measured worse on `___70` and ~2× wall time). Port 18432 is deliberate (endpoint security resets some ports after ~30 s idle → `wsarecv` abort).
 
-**Port 18432, not 8080.** Endpoint-security HTTP monitors (Kaspersky) proxy standard HTTP ports and reset idle sockets after 30 seconds of silence. During CPU prefill the server sends nothing for 30–60 seconds, so the connection was killed mid-request. A non-standard port bypasses the proxy entirely with no antivirus weakening.
-
-**`--parallel 1` is required.** The default of 4 slots divides the context: with `--ctx-size 8192`, each slot gets only 2048 tokens, smaller than one lecture chunk.
-
-```powershell
-.\scripts\start-llm.ps1                                          # 3B
-.\scripts\start-llm.ps1 -Model "C:\models\Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-```
+`summarise.exe` flags: `-dir` | `-pack` | `-queue FILE` (exactly one), `-model`, `-endpoint` (loopback only unless `-allow-remote`), `-chunk-words` (3500), `-overlap-words` (150), `-temperature`, `-seed`, `-max-tokens`, `-timeout` (20 min), `-q`, `-upgrade` (regenerate if `prompt_version` differs), `-force`, `-regenerate-reviewed`, `-review-out FILE`.
 
 ### 8.2 Pipeline
 
-1. **Span excision** — every `loop.spans` region is removed and replaced with an inline marker (`[... 3m10s of music omitted ...]`). Removed spans are excluded from the word count, so the marker never counts as content.
-2. **Chunking** — sections are cut at segment boundaries at ~3,500 words, with 150 words of overlap so an argument crossing a seam is visible in full to one of the two calls.
-3. **Map pass** — one call per chunk, producing 3–5 factual bullets (~80 words) per chunk.
-4. **Reduce pass** — one call over all the notes, producing the abstract.
+Map-reduce, chunked:
 
-A single chunk skips the map pass and goes direct.
+1. **Clean** (`internal\summary\clean.go`): build the source text from segments, excluding any segment covered by a loop/music span (or with a marker), applying the same rule as `review`'s `-M`/`-L`/`-!` markers; record `ExcludedSpans`, `ExcludedSeconds`, `CleanedWords`.
+2. **Map**: split into ~3,500-word chunks with 150-word overlap; prompt `mapRules`; one HTTP call per chunk, count in `Report.Calls`.
+3. **Reduce**: combine chunk summaries with `abstractRules` into one `abstract`, target length 100–200 words (avg 145). Call count in `Report.Calls` includes map + reduce.
+4. **Ground** (`UngroundedTerms`): capitalised words in the final abstract absent from both source text and title — stored in `summary.ungrounded_terms` for `sttpack ungrounded`.
+5. **Write**: `p.SetSummary(...)` keeps `SourceTextSHA256 = p.Transcript.TextSHA256`; `WriteAtomic` bumps `updated_utc`. Skipped if state fresh (see §6).
+
+`Report`: `Calls`, `Chunks`, `CleanedWords`, `ExcludedSpans`, `ExcludedSeconds`, `Elapsed`, `Truncated`. `run-summarise.ps1` wraps flags; `-Dir` resume is state-driven (table in §6).
 
 ### 8.3 Length enforcement
 
-Length is enforced **in code**, never requested in prose. Small models cannot count words reliably, and six prompt versions proved it: asking for a word range produced 43–103 words regardless of the instruction. The final paragraph is checked, and below `minAbstractWords` (100) one **extend** call asks the model to lengthen the paragraph using the notes already in hand — a task a 3B performs reliably. A short output is therefore rare and flagged.
+The prompt asks for 100–200 words; the reducer is instructed to compress, and `maxTokens` caps output. Outliers (75–245 words in the 111-pack run) are handled by `fix-abstract` rather than prompt churn; v5/v6 length regressions came from touching `abstractRules` — v9 keeps it frozen.
 
 ### 8.4 Prompt (`abstract-v9`)
 
-`sharedRules` governs the map, reduce and direct calls alike:
-
-- use only what the source states; no outside biography, history or theology;
-- never invent a scripture reference, name, date or historical detail — a vague sentence beats a fabricated citation;
-- copy every personal name, place and title exactly as written, even if oddly spelled; never complete or reconstruct one from memory;
-- distinguish the speaker's own position from views they describe in order to answer them — attribute opposing views to their holders;
-- do not quote Scripture verbatim (ASR renders *"imperishable"* as *"perishable"*);
-- omission markers were removed before the model saw them — never speculate about their contents.
-
-`abstractRules` governs the final paragraph: open on the subject with an exemplar shape, name the passages and thinkers, reach the lecture's constructive conclusion, report signs as signs, keep qualifications attached to the claims they qualify, synthesise rather than enumerate sections, and avoid filler phrasing.
-
-**`abstract-v8` fixed attribution inversions.** v7 produced *"Keyes argues that sacred activities are more spiritually important than secular activities"* for a lecture whose title is *All of Life Under the Lordship of Christ* — the position being dismantled. v9 produces *"Keyes challenges the traditional sacred/secular dichotomy"*.
-
-**`abstract-v9` fixed review-format conflation.** For a lecture reviewing Jenell Williams Paris's book, v7 merged the author and the reviewer into one subject. v9 attributes each claim to the right voice.
-
-`PromptVersion` is stamped as `abstract-v9@3500`, combining the prompt version with the chunk size so abstracts from different configurations are never confused.
+`internal\summary\prompt.go`: `const PromptVersion = "abstract-v9"`; `sharedRules` carries an additive bullet requiring explicit attribution of multiple voices in review/intro lectures (Paris vs Harris vs Keyes); `abstractRules` untouched since v4. The chunked text is decorated with `[mm:ss]` markers for the excluded-span instructions. Version stored per abstract as `abstract-v9@3500`.
 
 ### 8.5 Output and staleness
 
-The abstract is written into `pack.summary` with `model`, `prompt_version`, `generated_utc`, `source_text_sha256` and `reviewed=false`. `summarise.exe` skips any pack whose summary is present and fresh.
+- `summary.source_text_sha256` links abstract to transcript; a transcript edit makes the pack **stale** (mechanical, hash-based). `summary.reviewed` is the human's approval, not cleared by a stale edit.
+- `reviewed` and stale with no `-regenerate-reviewed`: skip with the message "abstract is reviewed and the transcript has changed since; run fix-abstract to re-sync it, or pass -regenerate-reviewed to overwrite".
+- **Regeneration queue** (`<dir>\out\summarise-queue.txt`): one line per decision:
 
-- `-force` — regenerate everything.
-- `-upgrade` — regenerate only packs whose `prompt_version` differs from the current one. This is the correct flag for a version migration, because it resumes cleanly after an interruption.
+```text
+<utc>  <stem>  <reason>  <regen|hold>
+20261222T212157Z 1 Peter part 1_ Introduction - Richard Bradford___2 transcript-edit regen
+```
+
+`sttpack review-abstract` appends `regen` (answer `Y`) or `hold` (`n`) when a transcript edit makes the abstract stale; nothing runs at the prompt. `summarise.exe -queue FILE`: builds the pack list from `regen` lines (packs live one level above `out\`), bypasses the reviewed guard for those `queued[stem]` only, and **removes the pack's line when the write succeeds**; `hold` lines and failed/missing packs keep their line. The stem may contain spaces — `readQueue` parses from both ends (timestamp first, reason and action last, stem = fields 1..len−2). `removeQueueLine` rewrites the file atomically. Summary: `queue drained: N regenerated, N still queued (missing or failed), N on hold`.
 
 ---
 
 ## 9. Transcript Correction Workflow
 
-Three tiers, by blast radius:
+Three tiers, each recorded in the pack:
 
-| Tier | Scope | Mechanism | Tool |
-|---|---|---|---|
-| **1. Global rules** | Unambiguous ASR errors safe across the corpus | `dist/corrections.txt`, phrase-anchored | `sttpack apply-corrections` |
-| **2. Single-pack edit** | Context-sensitive errors that would break ordinary English if global | Per-match interactive confirmation | `sttpack fix-transcript` |
-| **3. Abstract-only** | LLM phrasing, emphasis or invented names | Edit the paragraph, mark reviewed | `sttpack fix-abstract` |
+1. **Global phrase-anchored rules** — `corrections.txt` applied live by `transcriber.exe` and retro by `sttpack apply-corrections <pack> --rules FILE`. Rules ending in accented runes were fixed (see §4.3): `Dorothea Sole => Dorothee Sölle`, `Suzanne => Cézanne` (21 occurrences across four packs, all correct), `Gogau => Gauguin`, `Sura => Surat`, `Deadliss => Dedalus`, `Paul Clay => Paul Klee`, `Rookmacher/Rupmacher => Rookmaaker`, `damas elves the vignon => Demoiselles d'Avignon`, `tridum => triduum`, `the fove => the Fauves`, `Herbert Reed => Herbert Read`, `Cezanne => Cézanne`.
+2. **Per-pack edits** — `sttpack fix-transcript <pack> --find A --replace B [--case-sensitive] [--substring] [--dry-run]`. Whole-word by default (uses `IsASCIIWordByte` and custom boundaries, not `\b`); `--substring` opts into matching inside words; `find == replace` is rejected; a reviewed abstract triggers a warning. Provenance `manual:`. Used for context-sensitive errors: `___99` about Egypt 1900–1450 BC, `___123` (Mardei Keyes) OT women, `___72`/`___73` Cornelius, `___128` Spong/Sölle, `___146` Bach/Beethoven.
+3. **Abstract edits** — `sttpack fix-abstract <pack> [--editor "..."]` edits the abstract (wrapped at 78 characters, `\r\n` endings), sets `reviewed=true`, re-syncs `source_text_sha256`. `mark-reviewed` is the same without text change.
 
-Rules must be **phrase-anchored**. A rule `solely => Sölle` would corrupt every ordinary use of the adverb; `Dorothy Sares => Dorothee Sölle` is safe.
+Rules of evidence: a name in the **abstract** absent from the transcript is the defect (remove it); a name in the **transcript** may be correct (listen first); a speaker's **self-correction** is faithful (leave it, report intended form in the abstract); never supply a name from outside the recording; reproduce garbled speech exactly, do not substitute a better-known name.
 
-`apply-corrections` skips packs with zero matches, leaving their `updated_utc` untouched. `fix-transcript` matches **whole words by default** (`--substring` overrides) and prompts per match with the segment index and timestamp, because a substring match inside `imperishable` otherwise produces `imimperishable`.
+**`sttpack review`** (repair tool, `cmd\sttpack\review.go`): plays VLC (10 s before / 20 s after the span; `--pad-before/--pad-after`), opens gVim with the transcript rendered as `[index mm:ss]` lines with `-M`/`-L`/`-!` markers (`-!` repeated/unintelligible dark red, `-M` music blue, `-L` laughter yellow); the target segment reversed; deleting a marker marks a span `included` (`loop.included`, `source: manual`), adding one marks a range `manual_excluded` with its marker letter. On save: preview all changes, prompt `[y]es / [N]o / [e]dit again`, then `Pack.RefreshTranscript`, `WriteAtomic`, `verify`, and rebuild the derived formats. `--csv FILE --row N` targets the numbered sheet row (row numbers are 1-based active rows, not spreadsheet rows). `review-abstract` is the abstract-first counterpart (§9.1 below).
 
-After any transcript edit the affected summary goes stale automatically and is regenerated by a plain `summarise.exe -dir` run.
+**`sttpack review-abstract`** (`cmd\sttpack\review_abstract.go`): walks a folder in filename order (`--pending` default; `--all`; `--pack`), opens gVim two windows: abstract (wrapped 78, header with `#` lines carrying pack, model, count, `reviewed`, **ungrounded terms** list, first-occurrence note) on the left; transcript (as `review` renders) on the right; magenta `STTTerm` highlight on ungrounded terms in **both** windows; the pane order keeps the scrollbar on the transcript. The transcript is **editable here** (same confirm → `RefreshTranscript` → `verify` → loop analysis). After `:wq`: `Apply transcript edits? [y]es / [N]o / [e]dit again` → on a transcript change the **queue prompt** (`Regenerate the abstract at the next summariser run? [Y]es / [n]o, keep as approved / [l]ater`; default Y; `Y`/`n` append to the queue — nothing runs) → `[y]es sign off / [N]o keep unreviewed / [e]dit again / [s]kip / [q]uit pass`. `y` writes edits, sets `reviewed`, re-syncs, verifies; `N` writes edits, `reviewed` stays false; `e` reopens; `s` skip; `q` stop. End line counts visited / already reviewed / without abstract.
+
+**`sttpack ungrounded --dir DIR [--csv FILE]`**: restricts to mid-sentence capitals plus a short vocabulary list; the first version flagged 104 of 111 (possessives, speaker's own name, sentence initials); the final form flagged 13 packs / 26 terms.
+
+**`sttpack triage-sheet` / `corrections-sheet`**: Go rebuilds of the old scripts. Both read the existing CSV, carry `decision`/`status`/`note` forward, freeze vanished rows as `resolved`/`removed`, write a date-stamped backup under `out\*-backups\`, and refuse unless `--allow-empty` when a rebuild finds cycles resolved they have rows. Column reference: `documentation\Triage-Sheet.md`, `documentation\Corrections-Sheet.md`.
 
 ---
 
 ## 10. Versioning, Compression & R2 Sync
 
-1. **Local** — packs stay plain uncompressed `<stem>_<model>.stt.json`, readable in any editor.
-2. **R2** — the uploader gzips with Go's standard `compress/gzip` (matching `catalog.json.gz` in `crawlworker`) and uploads `<stem>.stt.json.gz`.
-3. **Catalogue** — the MP3's `stt` metadata records the model name and the pack's `updated_utc` as `"v"`. No hashes in the catalogue. This drives browser cache invalidation when a pack is enriched.
-4. **Sync check** — the uploader compares the local MD5 against the R2 object's `ETag`/metadata:
-   - identical → skip;
-   - different and local `updated_utc` newer → upload and update `"v"`;
-   - different and local `updated_utc` not newer → stop and warn.
+**Versioning**: `created_utc` (RFC 3339, immutable provenance) and `updated_utc` (14-digit UTC, bumped by `pack.WriteAtomic` on every tool write) are the pack's identity stamps. No tool sets `updated_utc` by hand — authors and administrators never hand-edit packs. `summary.prompt_version` (`abstract-v9@3500`) identifies the prompt that produced the abstract; `-upgrade` regenerates where it differs.
 
-Because R2 stores gzipped bytes whose `ETag` is the MD5 of the *compressed* payload, the uploader should compare against an uncompressed-content MD5 carried as R2 object metadata.
+**Compression**: planned for R2 upload — `*.stt.json` gzipped to `*.stt.json.gz`.
+
+**R2 sync design (not yet built)**: hybrid comparison — local MD5 vs R2 ETag (for single-part PUT, ETag = MD5), then compare `updated_utc`; carry `"v":"20261128091542"` in the MP3 `stt` metadata for browser-cache invalidation. Two-phase upload to the site: Phase 1 transcripts only; Phase 2 abstracts added. The publisher must handle `updated_utc` as the version and never rename objects (R2 keys equal exact filenames).
 
 ---
 
 ## 11. Empirical Findings (111 lectures, ~168 h audio)
 
-**Throughput.** `small.en-q5_1`, 6 threads: 2.83–3.52× realtime, mean ≈ 3.15. Mean token confidence 0.903–0.966.
+**Transcription rate** (small.en-q5_1, 6 threads, i5-8400 2.8 GHz, 16 GB): ~2.7–3.1× realtime (45 min → 15 min; 92.6 min → 35 min). Upstream CLI base.en 7.15× (4 threads, beam 5/5); our wrapper base.en 12.07×. medium.en ~1.6× (3,112 s for 82 min); small.en 4.73×. Model behaviour: base.en vs medium.en ~1% WER on the 5-min clip (~6–8 word errors in 800); medium recovered "gong or a clanging cymbal" (1 Cor 13:1) and won most adjudicable disagreements (6–10 in 11,000 words) — but all three models miss "imperishable" → "perishable" (1 Peter 1:5, meaning inverted), and "unfading" → "unfailing"/"unfaming". Verse-accurate scripture transcription is out of reach for the CPU tier without human verification.
 
-**Model performance (6 threads, AVX2/FMA/F16C)**
+**Summarisation**: `qwen2.5-3b-instruct`, chunk 3500/150 → ~50–68 s per call. 111 × `abstract-v9@3500`, 0 failures; average 145.46 words, min 75, max 245 (93.7% within 100–200). ~5–6 h for the 111-pack corpus; 4 calls / 3m27s for a 7,624-word pack; 9 calls / 10m for 24,000 words.
 
-| Model | Size | Speed | Role |
-|---|---|---|---|
-| `ggml-base.en.bin` | ~141 MB | ~12× | Smoke tests, previews |
-| `ggml-small.en-q5_1.bin` | ~190 MB | **~3.1×** | **Production CPU default** |
-| `ggml-medium.en.bin` | ~1.5 GB | ~1.6× | Spot checks, difficult recordings |
+**Loop detector**: found both damaged transcripts (`___0`, `___146` density 0.194 / 0.428, both `-no-context` re-runs → 0 / 0.014). `___64` (Keyes, 212 min) density 22% is genuine off-mic audience chatter (287/355 wpm), not a decoder loop; `___93` American Primitive has music spans. 4 music spans detected in Gospel Music `___28` (all genuine songs) and 0 false positives across 21.7 h. Duplicates by audio hash: `___50`/`___51`, `___59`/`___61`, `___100`/`___101`.
 
-**LLM throughput on an i5-8400** — 3B Q4_K_M: **prefill ~75–78 tok/s**, **generation ~11.3–12.3 tok/s**. Prefill dominates cost. 7B is roughly 2× slower per call.
+**Corrections/grounding**: 47 global rules, `Suzanne => Cézanne` fired 21× (all correct after listening). Grounding check (mid-sentence capitals) reduced 104 → 13 packs / 26 terms; real defects: fabricated names (`Cornelius` in `___72`/`___73`; `Hideo`/`Nakata`/`David`/`Fincher` in `___115`; `Heinrich Bock` in `___146`; "Mona Lisa Mustache" in `___145`), series boilerplate openings (4 Acts lectures), near-homophone ASR garbles. `___104` `God-focused` is benign (inflected form). Duplicate audio is a catalogue decision.
 
-**Key lessons**
-
-1. *The decoder mattered more than the model.* Replacing `go-mp3` with miniaudio eliminated distortion and false loops entirely.
-2. *Loop density can exceed 1.0* from overlapping n-grams; cap at 1.0.
-3. *Low confidence plus high density indicates a decoder lock-up in real speech.* `___146` at conf 0.860 with 42.8% density is recoverable with `-no-context`; off-mic chatter (`___64`) and sung music (`___93`) are not.
-4. *Scripture accuracy has a hard limit.* On 1 Peter 1:5 every model tested — including `medium.en` — rendered *"imperishable"* as *"perishable"*, inverting the verse. Abstracts must not quote Scripture verbatim.
-5. *The LLM will invent scripture from a title alone.* Given only "Why Were Tongues Given", the 3B produced a fluent paragraph citing "Acts 2:4 and 10:44-45" — neither of which appeared. Given real transcript text it cited only passages actually present. The grounding rules work on real input.
-6. *A single sample carries roughly a 50% chance of the specific defects found.* Two runs over identical audio produced one faithful abstract and one that invented a theological position. Reviews should not assume a sample is representative.
-7. *Summariser output is not deterministic.* Identical transcript, model, seed and chunking produced different abstracts across runs, because llama-server's KV cache reuse changes the prefill path. Plan for variance; a single abstract is one sample, not an artefact.
-8. *Duplicates exist.* `audio_hash` identified exact duplicate recordings under different catalogue IDs. A hash pre-check in `discover` would avoid the wasted compute.
-9. *Merged words in transcripts are a console artefact, not a defect.* PowerShell wraps long lines and drops the space at the wrap boundary when copying.
-10. *Proper nouns invented from low-confidence regions are the hardest abstract defect to spot*, because they read as plausible and appear nowhere in the abstract's neighbours for comparison. Before trusting an unfamiliar name, check the segment's token confidence and the surrounding text. The garbled string may not be a name at all.
+**Hard links**: `Sync-Mp3Directories.ps1` links new files to master; the 100 copies of 22/12 converted by `Convert-CopiesToHardLinks.ps1` (report `out\convert-links-report.csv`; verify with `fsutil hardlink list` or `Get-Item \| Select LinkType`; Explorer cannot tell). Caveat: an in-place edit (ID3) changes the master's bytes. Same-volume only (C:).
 
 ---
 
 ## 12. Known Limitations
 
-- Word-count statistics inside `statistics` are computed from the segment list, not the prose `text`.
-- `sttpack extract` re-renders from the pack; it cannot compare against the original MP3.
-- The genre classifier is stable on fixed input (3/3 identical primaries) but has a ~25% error rate driven by world knowledge, not reasoning — Psalm 8 filed as New Testament, Gillian Welch filed as literature. A larger model or a title-and-content control run is required.
-- The taxonomy has gaps: `04e`, `08h` and `10e` are absent, and there is no home for Christian thought about feminism (the classifier invented `04g` to reach for one).
-- `fix-abstract` requires an external editor; Notepad is the zero-install default, with `--editor` for gVim or VS Code.
-- `Literal rules` are anchored with Go's \b, which is ASCII-only. Before the wordGuard fix, a rule whose pattern ended in an accented letter or a punctuation mark compiled successfully and then never matched, with no warning. Rules are now anchored only where the adjacent character is an ASCII word byte.
+- All validation is on one speaker/recording profile (L'Abri 22 kHz mono 32 kbps); `base.en` is not safe as a default without 2–3 other recordings.
+- Repetition loops in genuinely noisy regions (off-mic audience discussion: `___64`) are not recoverable by re-transcribing; density stays high and spans are excluded from abstracts.
+- `small.en-q5_1` under `-no-context` is the CPU quality ceiling; scripture proper nouns and rare words still need human review.
+- `compare` is advisory only; promotion is a manual copy — the reviewed incumbent warning exists because promotion discards the reviewed abstract and tuning.
+- `run-retranscribe.ps1` has not been exercised on a real candidate MP3 yet.
+- The summary is one paragraph (the Gemini `abstract` shape); deeper keyword generation is planned (supplementary output, `extract-keywords.ps1`, ~30 min) and not built.
+- `summarise.exe` and `sttpack.exe` must be rebuilt together; mismatched builds disagree about exclusion rules.
+- Open: `sttpack clean --dir` (derived per-item cleanup), shared-opening audit subcommand, `recheck` corpus sweep, R2 upload tool.
+- `scripts\loops.py` apostrophe handling differs from Go's `loops.go` — align or accept two numbers.
+- Windows-specific toolchain quirks: GCC 16 needs `GGML_CPU_REPACK=OFF`; Kaspersky false-positives unstripped Go+CGo binaries; PowerShell 5.1 drops empty string arguments to native exes; `Get-Content -Raw` decodes UTF-8 as ANSI; gVim needs `-f` on Windows.
+- Console wraps at ~120 columns producing apparent glued words (`oftheir`); the files are clean — check with a file reader, not the console.
+- `review-abstract` and `compare` launch gVim with `-f`; `code --wait` for VS Code; no GPU anywhere on this workstation.
