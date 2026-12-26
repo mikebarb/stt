@@ -40,6 +40,7 @@ type Pack struct {
 	Transcript  TranscriptInfo  `json:"transcript"`
 	Loop        *LoopInfo       `json:"loop,omitempty"`
 	Summary     *SummaryInfo    `json:"summary,omitempty"`
+	Tags        *TagInfo        `json:"tags,omitempty"`
 }
 
 type ToolInfo struct {

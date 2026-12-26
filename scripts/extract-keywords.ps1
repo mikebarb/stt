@@ -1,6 +1,6 @@
 param(
-    [string]$Dir      = 'C:\Users\Barbara\labri_audio_files\stt\batch_run',
-    [string]$Out      = 'C:\Users\Barbara\docker\stt\out\keywords-v1.jsonl',
+    [string]$Dir      = 'C:\Users\Barbara\labri_audio_files\stt\finalised',
+    [string]$Out      = 'C:\Users\Barbara\docker\stt\finalised\out\keywords-v1.jsonl',
     [string]$Endpoint = 'http://127.0.0.1:18432',
     [string]$Model    = 'qwen2.5-3b-instruct',
     [switch]$Force

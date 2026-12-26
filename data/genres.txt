@@ -1,66 +1,98 @@
-01a | l'Abri - Introductions
-01b | l'Abri - Discussions
-02a | Apologetics - Its role
-02b | Apologetics - The case for Christianity
-02c | Apologetics - Science & faith
-03a | Secular thought - History
-03b | Secular thought - Philosophy
-03c | Secular thought - Science
-03d | Secular thought - Psychology
-03e | Secular thought - Politics & economics
-03f | Secular thought - Contemporary culture
-03g | Secular thought - Sexuality, gender & feminism
-04a | Religious thought - Evangelicalism
-04b | Religious thought - Catholicism
-04c | Religious thought - Liberalism
-04d | Religious thought - Sects, cults & occultism
-04f | Religious thought - Eastern religions & the new age
-05a | Bible - Inspiration & authority
-05b | Bible - Canonicity
-05c | Bible - Interpretation
-06a | Exposition - Old testament
-06b | Exposition - New testament
-07a | Doctrine - General
-07b | Doctrine - Creation, man & the fall
-07c | Doctrine - The person & the work of Christ
-07d | Doctrine - Salvation
-07e | Doctrine - The Holy Spirit
-07f | Doctrine - The church & the sacraments
-07g | Doctrine - Prophecy & the future
-08a | Christian life - Spirituality & growth
-08b | Christian life - Ethics & the law of God
-08c | Christian life - Prayer & worship
-08d | Christian life - Suffering & healing
-08e | Christian life - Work & possessions
-08f | Christian life - Personal issues
-08g | Christian life - Decision making & guidance
-08i | Christian life - Sport, games & leisure
-08j | Christian life - Hospitality
-09a | Relationships - Sexuality
-09b | Relationships - Marriage
-09c | Relationships - Male & female
-09d | Relationships - Family
-09e | Relationships - Singleness
-09f | Relationships - Friendship
-09g | Relationships - Identity & the self
-09h | Relationships - Community
-10a | Society - General
-10b | Society - Psychology & counseling
-10c | Society - Medical ethics & the value of life
-10d | Society - Economics
-10f | Society - Politics & the state
-10g | Society - War & peace
-10h | Society - Nature & ecology
-10i | Society - Education
-10j | Society - Technology
-10k | Society - History of Christianity
-10l | Society - Food
-10m | Society - Race & racism
-11a | Arts - General
-11b | Arts - Painting & modern art
-11c | Arts - Classical music
-11d | Arts - Popular music
-11e | Arts - Literature & theatre
-11f | Arts - Cinema & film
-11g | Arts - Architecture
-11h | Arts - Music, history & general
+# L'Abri genre taxonomy — theatre.genres.v1
+# Source: L'Abri internal library genre list (MP3 metadata), extracted 2026-12-24.
+# Faithful copy: codes and names should not be altered; new codes appear here when the library adds them.
+# One entry per line: code|name|definition
+# Codes are opaque strings: do not infer ranges, sequence or meaning from them.
+# Lines starting with # are comments. A definition is required for every code.
+
+# 01 — L'Abri
+01a|L'Abri - Introductions|Talks that introduce the work of L'Abri, its history, its calling and its programme.
+01b|L'Abri - Discussions|Recorded discussion or question-and-answer sessions, panels and conversations rather than a single speaker's talk.
+
+# 02 — Apologetics
+02a|Apologetics - Its role|The place and method of apologetics in the Christian life and witness; why and how Christians answer objections.
+02b|Apologetics - The case for Christianity|Arguments, evidence and answers defending the truth of the Christian faith against unbelief.
+02c|Apologetics - Science & faith|Science, evolution, cosmology and the relation of scientific knowledge to Christian belief.
+
+# 03 — Critique of secular thought
+03a|Secular thought - History|Secular ideas treated historically: the Enlightenment, modernity, intellectual history and the ideas that shaped the modern world.
+03b|Secular thought - Philosophy|Philosophy treated on its own terms: metaphysics, epistemology, ethics, existentialism, postmodernism and named philosophers.
+03c|Secular thought - Science|Secular science as a worldview: scientism, determinism, the claims of science about human nature and reality.
+03d|Secular thought - Psychology|Psychology and psychotherapy as accounts of the self: Freud, Jung, counselling, self-help, personality and mental health.
+03e|Secular thought - Politics & economics|Secular political theory and economic ideas: liberalism, socialism, capitalism, Marxism, the state and ideology.
+03f|Secular thought - Contemporary culture|Analysis of current cultural trends, media, consumerism, entertainment and the spirit of the age.
+03g|Secular thought - Sexuality, gender & feminism|Secular accounts of sex, gender, identity, feminism and the sexual revolution, criticised from a Christian standpoint.
+
+# 04 — Critique of religious thought
+04a|Religious thought - Evangelicalism|Evangelicalism examined: its history, character, movements, strengths and weaknesses.
+04b|Religious thought - Catholicism|Roman Catholicism: its doctrine, history, piety and relation to Protestantism.
+04c|Religious thought - Liberalism|Theological liberalism and modernism in the churches: its origins, assumptions and effect on Christian belief.
+04d|Religious thought - Sects, cults & occultism|Sects, cults, new religious movements, the occult and alternative spiritualities.
+04e|Religious thought - Islam & Judaism|Islam and Judaism: their beliefs, history, scriptures and relation to Christianity.
+04f|Religious thought - Eastern religions & the new age|Hinduism, Buddhism, eastern spirituality, the New Age and other non-Christian religions.
+04g|Religious thought - Eastern orthodoxy|Eastern Orthodoxy: its doctrine, worship, history and relation to Western Christianity.
+
+# 05 — The Bible
+05a|Bible - Inspiration & authority|The nature, inspiration, authority, reliability and sufficiency of Scripture.
+05b|Bible - Canonicity|The canon of Scripture: how the books were recognised and received, and why.
+05c|Bible - Interpretation|How to read and interpret the Bible: hermeneutics, exegesis, translation and application.
+
+# 06 — Exposition of the Bible
+06a|Exposition - Old testament|Exposition of a book or passage of the Old Testament, verse by verse or section by section.
+06b|Exposition - New testament|Exposition of a book or passage of the New Testament, verse by verse or section by section.
+
+# 07 — Biblical doctrine
+07a|Doctrine - General|Christian doctrine in general: theology proper, the Trinity, revelation and doctrine not covered by the specific subcodes.
+07b|Doctrine - Creation, man & the fall|Creation, the origin and nature of humanity, the image of God, sin and the fall.
+07c|Doctrine - The person & the work of Christ|Christology: the person, incarnation, atonement, resurrection and work of Jesus Christ.
+07d|Doctrine - Salvation|Soteriology: grace, faith, justification, election, regeneration, adoption and assurance.
+07e|Doctrine - The Holy Spirit|The person and work of the Holy Spirit, his gifts, fruit, filling and ministry.
+07f|Doctrine - The church & the sacraments|Ecclesiology: the nature and marks of the church, worship, baptism and the Lord's Supper.
+07g|Doctrine - Prophecy & the future|Eschatology: the return of Christ, the last things, prophecy, heaven, hell and the new creation.
+
+# 08 — The Christian life
+08a|Christian life - Spirituality & growth|Personal spiritual life, prayerful living, discipleship, sanctification and spiritual growth.
+08b|Christian life - Ethics & the law of God|Christian ethics, the moral law, commandments and how Christians ought to live and decide.
+08c|Christian life - Prayer & worship|Prayer, worship, praise, corporate and private devotion, liturgy and singing.
+08d|Christian life - Suffering & healing|Suffering, pain, illness, grief, healing, death and consolation in God.
+08e|Christian life - Work & possessions|Work, vocation, calling, money, possessions, stewardship, career and daily labour.
+08f|Christian life - Personal issues|Personal struggles: anxiety, fear, anger, depression, temptation, habits, self-control and trials.
+08g|Christian life - Decision making & guidance|Seeking God's will, guidance, wisdom and decision making.
+08h|Christian life - Foreign mission|Missions and missionaries at home and abroad: the church sent out, world mission and evangelism.
+08i|Christian life - Sport, games & leisure|Sport, games, play, recreation, entertainment and how Christians use leisure.
+08j|Christian life - Hospitality|Hospitality, welcoming, food, friendship and the practice of the open home.
+
+# 09 — Christian relationships
+09a|Relationships - Sexuality|Sexuality, chastity, sex and sexual ethics in the Christian life.
+09b|Relationships - Marriage|Marriage: its meaning, purpose, difficulties, covenant and practice.
+09c|Relationships - Male & female|Manhood, womanhood, gender roles and the relation of men and women.
+09d|Relationships - Family|Family life, parenting, children, home, generations and family relationships.
+09e|Relationships - Singleness|Singleness, celibacy, widowhood and life without a spouse.
+09f|Relationships - Friendship|Friendship, companionship, loyalty and intimate bonds between people.
+09g|Relationships - Identity & the self|Personal identity, self-knowledge, self-image, who I am and the self before God.
+09h|Relationships - Community|Community, belonging, the church as family, communal life and togetherness.
+
+# 10 — The Christian in society
+10a|Society - General|The Christian's place in society considered broadly, with no single sub-field dominating.
+10b|Society - Psychology & counselling|Psychology and counselling understood or practised from a Christian viewpoint.
+10c|Society - Medical ethics & the value of life|Medical ethics, abortion, euthanasia, bioethics, health care and the value of human life.
+10d|Society - Economics|Economics, money, markets, capitalism, poverty and wealth from a Christian perspective.
+10e|Society - Poverty & the third world|Poverty, the poor, development, the third world and global inequality.
+10f|Society - Politics & the state|Politics, government, law, justice, authority, citizenship and the public square.
+10g|Society - War & peace|War, violence, peace, pacifism, military service and conflict.
+10h|Society - Nature & ecology|Creation, nature, environment, ecology, stewardship of the earth and our relation to the natural world.
+10i|Society - Education|Education, schooling, teaching, universities, learning and the formation of the mind.
+10j|Society - Technology|Technology, machines, invention, the digital world and their effects on human life.
+10k|Society - History of Christianity|Church history: key figures, movements, councils, revivals and turning points in Christianity through the ages.
+10l|Society - Food|Food, cooking, eating, drink, hospitality at the table, diet and celebration.
+10m|Society - Race & racism|Race, racism, ethnicity, nations and cultural difference.
+
+# 11 — Christianity and the arts
+11a|Arts - General|The arts as a whole: the Christian and artistic work considered generally.
+11b|Arts - Painting & modern art|Painting, drawing, sculpture and modern art, and the artists who made them.
+11c|Arts - Classical music|Classical music, composers and the Christian engagement with it.
+11d|Arts - Popular music|Popular music, rock, folk, jazz and the Christian engagement with it.
+11e|Arts - Literature & theatre|Novels, poetry, drama, theatre and literary authors and works.
+11f|Arts - Cinema & film|Film and cinema as art and as a form of storytelling.
+11g|Arts - Architecture|Architecture, buildings, and the making of space and form.
+11h|Arts - Music, history & general|Music treated historically or as a whole: its history, its place in the Christian life, and general music topics.

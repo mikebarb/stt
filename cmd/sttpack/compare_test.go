@@ -95,8 +95,8 @@ func TestResolveStemQueryAndReportPending(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("got %d rows, want 2", len(rows))
 	}
-	if rows[0].verdict != "promote?" {
-		t.Errorf("rows[0] verdict = %q, want promote?", rows[0].verdict)
+	if rows[0].verdict != "no gain" {
+		t.Errorf("rows[0] verdict = %q, want no gain (candidate has no confidence recorded)", rows[0].verdict)
 	}
 	if rows[1].verdict != "pending" {
 		t.Errorf("rows[1] verdict = %q, want pending", rows[1].verdict)

@@ -43,5 +43,11 @@ if ($Force)              { $a += '-force' }
 if ($Upgrade)            { $a += '-upgrade' }
 if ($RegenerateReviewed) { $a += '-regenerate-reviewed' }
 
+try {
+    $null = Invoke-RestMethod -Uri 'http://127.0.0.1:18432/health' -TimeoutSec 5
+} catch {
+    throw "llama-server is not reachable on 127.0.0.1:18432 - run .\start-llm.ps1 first"
+}
+
 & $summariseExe @a
 if ($LASTEXITCODE -ne 0) { throw "summarise failed with exit code $LASTEXITCODE" }

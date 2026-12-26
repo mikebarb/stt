@@ -47,6 +47,9 @@ commands:
   triage-sheet          rebuild out\triage.csv from the packs in --dir (keeps decisions; freezes vanished rows)
   corrections-sheet     rebuild out\corrections.csv from the packs' correction ledgers in --dir
   compare               compare incumbent packs (--dir) against candidates (--against); --stem opens read-only diff
+  tags                  tag packs (topics/people/works/scripture + genre) from the abstract and transcript candidates
+  tags-review           write out\tags-review.csv (unknown, low-confidence and 11h genre assignments)
+  mark-tags-reviewed    sign off a pack's tags (sets reviewed, re-syncs hash)
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json|all  (all writes every file beside the pack)
@@ -77,6 +80,12 @@ flags:
   --editor CMD        editor for review-abstract (default: gVim if installed, else Notepad)
   --against DIR       candidate pack directory (compare)
   --stem STEM         stem (or unique substring, e.g. ___625) to inspect side by side (compare)
+  --genres FILE       genre taxonomy file (default genres.txt beside the exe, then data\genres.txt)
+  --allow-remote      permit a non-loopback --endpoint (tags)
+  --limit N           process at most N packs this run (tags)
+  --threshold F       confidence below this is sorted into the review queue (tags-review, default 0.6)
+  --allow-empty       allow a tags-review sheet with no rows
+  --debug             print each raw model reply to stderr (tags)
 `)
 }
 
@@ -107,6 +116,15 @@ func run(args []string) error {
 	}
 	if cmd == "review-abstract" {
 		return cmdReviewAbstract(flags)
+	}
+	if cmd == "tags" {
+		return cmdTags(flags)
+	}
+	if cmd == "tags-review" {
+		return cmdTagsReview(flags)
+	}
+	if cmd == "mark-tags-reviewed" {
+		return cmdMarkTagsReviewed(flags)
 	}
 	if cmd == "compare" {
 		return cmdCompare(flags)
@@ -237,6 +255,33 @@ func cmdInfo(path string) error {
 	} else {
 		fmt.Printf("summary:     none\n")
 	}
+
+	if p.Tags != nil {
+		code, name, conf, src := "", "", "", ""
+		if p.Tags.Genre != nil {
+			code = p.Tags.Genre.Code
+			conf = fmt.Sprintf("%.2f", p.Tags.Genre.Confidence)
+			src = p.Tags.Genre.Source
+			if src == "" {
+				src = "model"
+			}
+			if g, ok := genreNameLookup(code); ok {
+				name = g
+			} else {
+				name = "?"
+			}
+		}
+		fmt.Printf("tags:       genre %s %s (conf %s, source %s)\n", code, name, conf, src)
+		fmt.Printf("            topics %d, people %d, works %d, scripture %d, ungrounded %d, prompt %s, reviewed %v\n",
+			len(p.Tags.Topics), len(p.Tags.People), len(p.Tags.Works), len(p.Tags.Scripture),
+			len(p.Tags.Ungrounded), p.Tags.PromptVersion, p.Tags.Reviewed)
+		if len(p.Tags.Ungrounded) > 0 {
+			fmt.Printf("            ungrounded: %s\n", strings.Join(p.Tags.Ungrounded, ", "))
+		}
+	} else {
+		fmt.Println("tags:       none")
+	}
+
 	return nil
 }
 
