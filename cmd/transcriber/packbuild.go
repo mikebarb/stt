@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mikebarb/stt/internal/audiohash"
+	"github.com/mikebarb/stt/internal/mp3meta"
 	"github.com/mikebarb/stt/internal/pack"
 	"github.com/mikebarb/stt/internal/whisper"
 )
@@ -153,6 +154,16 @@ func (c *packContext) write(path string, f packFile) (*pack.Pack, error) {
 		Statistics: statsPtr(f.Stats),
 		NoContext:  c.noContext,
 	})
+
+	if p.Source.MP3Tags == nil {
+		if t, err := mp3meta.FromFile(f.InputPath); err == nil && t != nil {
+			p.Source.MP3Tags = &pack.MP3TagsInfo{
+				CapturedUTC: time.Now().UTC().Format("20060102150405"),
+				Title:       t.Title, Artist: t.Artist, Album: t.Album,
+				Genre: t.Genre, Year: t.Year, Comment: t.Comment,
+			}
+		}
+	}
 
 	if err := pack.WriteAtomic(path, p); err != nil {
 		return nil, err

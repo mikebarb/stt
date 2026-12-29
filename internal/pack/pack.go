@@ -49,10 +49,23 @@ type ToolInfo struct {
 }
 
 type SourceInfo struct {
-	File            string  `json:"file"`
-	AudioHash       string  `json:"audio_hash,omitempty"`
-	SizeBytes       int64   `json:"size_bytes"`
-	DurationSeconds float64 `json:"duration_seconds"`
+	File            string       `json:"file"`
+	AudioHash       string       `json:"audio_hash,omitempty"`
+	SizeBytes       int64        `json:"size_bytes"`
+	DurationSeconds float64      `json:"duration_seconds"`
+	MP3Tags         *MP3TagsInfo `json:"mp3_tags,omitempty"`
+}
+
+// MP3TagsInfo is the audio file's own tag block (ID3), captured at
+// transcription time. Raw evidence: the resolved genre lives in tags.genre.
+type MP3TagsInfo struct {
+	CapturedUTC string `json:"captured_utc"`
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Album       string `json:"album,omitempty"`
+	Genre       string `json:"genre,omitempty"`
+	Year        string `json:"year,omitempty"`
+	Comment     string `json:"comment,omitempty"`
 }
 
 type ModelInfo struct {

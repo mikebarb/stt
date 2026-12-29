@@ -181,8 +181,17 @@ func cmdTags(flags map[string]string) error {
 			continue
 		}
 
-		// Seed the genre from the library metadata where it exists.
-		if libCode := genreCodeFromLibrary(libraryFor(lib, p.Source.File)); libCode != "" {
+		// Seed the genre: the pack's own mp3_tags first (attached by identity
+		// at transcription time), then the folder's library-genres.csv for
+		// older packs.
+		libStr := ""
+		if p.Source.MP3Tags != nil {
+			libStr = p.Source.MP3Tags.Genre
+		}
+		if libStr == "" {
+			libStr = libraryFor(lib, p.Source.File)
+		}
+		if libCode := genreCodeFromLibrary(libStr); libCode != "" {
 			if _, ok := idx[libCode]; ok {
 				ti.Genre = &pack.GenreTag{
 					Code:       libCode,

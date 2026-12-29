@@ -50,6 +50,7 @@ commands:
   tags                  tag packs (topics/people/works/scripture + genre) from the abstract and transcript candidates
   tags-review           write out\tags-review.csv (unknown, low-confidence and 11h genre assignments)
   mark-tags-reviewed    sign off a pack's tags (sets reviewed, re-syncs hash)
+  backfill-tags         add source.mp3_tags to packs missing them, read from the MP3 (--dir DIR)
 
 flags:
   --format NAME       text|timestamp|markers|srt|vtt|json|all  (all writes every file beside the pack)
@@ -145,6 +146,9 @@ func run(args []string) error {
 	}
 	if cmd == "ungrounded" {
 		return cmdUngrounded(packPath, flags)
+	}
+	if cmd == "backfill-tags" {
+		return cmdBackfillTags(flags)
 	}
 	if packPath == "" {
 		usage()
