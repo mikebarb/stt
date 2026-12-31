@@ -184,13 +184,14 @@ func cmdTriageSheet(flags map[string]string) error {
 		return fmt.Errorf("--dir DIR is required")
 	}
 	_, allowEmpty := flags["allow-empty"]
-	padBefore, padAfter := 10, 20
+	//padBefore, padAfter := 10, 20
+	padBefore := 10
 	if v, err := strconv.Atoi(flags["pad-before"]); err == nil && v >= 0 {
 		padBefore = v
 	}
-	if v, err := strconv.Atoi(flags["pad-after"]); err == nil && v >= 0 {
-		padAfter = v
-	}
+	//if v, err := strconv.Atoi(flags["pad-after"]); err == nil && v >= 0 {
+	//	padAfter = v
+	//}
 	csvPath := filepath.Join(dir, "out", "triage.csv")
 
 	if err := backupSheet(csvPath); err != nil {
@@ -266,9 +267,11 @@ func cmdTriageSheet(flags map[string]string) error {
 				}
 			}
 			vStart := int(math.Max(0, sp.Start-float64(padBefore)))
-			vStop := int(sp.End + float64(padAfter))
-			vlcCmd := fmt.Sprintf(`& "%s" --start-time=%d --stop-time=%d "%s"`,
-				vlcExePath(), vStart, vStop, mp3Path)
+			//vStop := int(sp.End + float64(padAfter))
+			//vlcCmd := fmt.Sprintf(`& "%s" --start-time=%d --stop-time=%d "%s"`,
+			//vlcExePath(), vStart, vStop, mp3Path)
+			vlcCmd := fmt.Sprintf(`& "%s" --start-time=%d "%s"`,
+				vlcExePath(), vStart, mp3Path)
 
 			r := sheetRow{
 				"row": "", "pack": stem, "span": strconv.Itoa(n + 1),

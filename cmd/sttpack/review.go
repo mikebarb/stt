@@ -126,9 +126,12 @@ func cmdReview(args []string) error {
 		} else {
 			playStart := int(math.Max(0, math.Floor(target.startSec-padBefore)))
 			playStop := 0
-			if target.hasStop {
-				playStop = int(math.Ceil(target.stopSec))
-			}
+			// Forcing the vlc player to not have a stop time.
+			// The user can then seek through to the whole lecture.
+			//if target.hasStop {
+			//	playStop = int(math.Ceil(target.stopSec))
+			//}
+			fmt.Fprintf(os.Stderr, "info1 - playstop: %d \n", playStop)
 			if err := launchVLC(mp3Path, playStart, playStop); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: %v - continuing without audio\n", err)
 			}
